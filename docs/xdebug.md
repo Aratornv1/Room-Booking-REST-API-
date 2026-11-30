@@ -32,9 +32,9 @@ Useful places for breakpoints:
 | Place | What to look at |
 |---|---|
 | `Router::dispatch()` | How the middleware chain is built and in which order it runs |
-| `NativeSession::resume()` | The session data and the lifetime check |
+| `NativeSession::resumeSession()` | The session data and the lifetime check |
 | `BookingCreationService::create()` | The order of locks, checks and inserts. Pause here and send a second request from a second server to see it wait |
-| `PdoTransactionManager::run()` | What happens after an error and when a retry runs |
+| `PdoTransactionManager::runInTransaction()` | What happens after an error and when a retry runs |
 
 A paused request keeps its transaction and locks open. With a lock timeout of 5 seconds, another booking request for the same user or room gets `503` while the first is paused.
 

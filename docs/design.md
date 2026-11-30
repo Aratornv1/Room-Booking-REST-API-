@@ -6,7 +6,7 @@ This document was written before the code and is updated when the implementation
 
 roombook is a REST API for booking meeting rooms, written in plain PHP without frameworks or an ORM. The central guarantee is that active bookings of one room never overlap and that a user never has more than 3 future active bookings, including under simultaneous requests.
 
-**Stack:** PHP 8.3+, PostgreSQL 15+ through PDO, native PHP sessions, Composer with PSR-4. Development tools: PHPUnit, PHPStan, PHP_CodeSniffer.
+**Stack:** PHP ^8.5, PostgreSQL 15+ through PDO, native PHP sessions, Composer with PSR-4. Development tools: PHPUnit, PHPStan, PHP_CodeSniffer.
 
 PostgreSQL is chosen over MySQL because it has exclusion constraints, which let the database itself reject overlapping bookings.
 
@@ -23,7 +23,7 @@ bin/                 migrate, complete-bookings
 tests/               Unit/, Integration/
 ```
 
-Dependencies point inward: `Http` and `Infrastructure` depend on `Services` and `Domain`, and `Services` depends on `Domain`. `Domain` depends on nothing else. `Http` does not use `Infrastructure`. A unit test checks these rules; only `ApplicationFactory` connects all layers. Services receive dependencies through the constructor and depend on interfaces such as `BookingRepositoryInterface`, `RoomRepositoryInterface` and `ClockInterface`. Objects are wired by hand in one bootstrap file.
+Dependencies point inward: `Http` and `Infrastructure` depend on `Services` and `Domain`, and `Services` depends on `Domain`. `Domain` depends on nothing else. `Http` does not use `Infrastructure`. A unit test checks these rules; only `ApplicationFactory` and `ControllerFactory` connect all layers. Services receive dependencies through the constructor and depend on interfaces such as `BookingRepositoryInterface`, `RoomRepositoryInterface` and `ClockInterface`. Objects are wired by hand: `ControllerFactory` builds the controllers with their services, and `ApplicationFactory` builds the rest of the application. The routes are in `Http/ApiRoutes`.
 
 ### Services and responsibilities
 

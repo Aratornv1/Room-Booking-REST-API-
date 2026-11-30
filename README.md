@@ -18,7 +18,7 @@ Two users must never be able to book the same room for overlapping time, even if
 
 ## Tech Stack
 
-- PHP 8.3+
+- PHP ^8.5
 - PostgreSQL 15+ through PDO
 - Composer with PSR-4 autoloading
 - PHPUnit, PHPStan and PHP_CodeSniffer (PSR-12) for development
@@ -26,7 +26,7 @@ Two users must never be able to book the same room for overlapping time, even if
 ## Requirements
 
 - Linux (or WSL)
-- PHP 8.3 or newer with the `json`, `mbstring`, `pdo` and `pdo_pgsql` extensions
+- PHP ^8.5 (8.5 or a newer 8.x version) with the `json`, `mbstring`, `pdo` and `pdo_pgsql` extensions
 - Composer 2
 - PostgreSQL 15 or newer
 
@@ -322,7 +322,7 @@ composer analyse   # PHPStan
 composer check     # all of the above
 ```
 
-GitHub Actions runs the same checks on pull requests and on `main`, with PHP 8.3 and PostgreSQL 15, and with PHP 8.5 and PostgreSQL 18. In CI a skipped test fails the run.
+GitHub Actions runs the same checks on pull requests and on `main`, with PHP 8.5 and PostgreSQL 15 and 18. In CI a skipped test fails the run.
 
 Integration tests need the `curl` PHP extension, Linux and a separate database. They start several local PHP servers. They **delete all its data**. Create the file `.env.test`, which Git ignores:
 
