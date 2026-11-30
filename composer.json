@@ -24,11 +24,26 @@
         "platform": {
             "php": "8.3.0"
         },
-        "sort-packages": true
+        "sort-packages": true,
+        "process-timeout": 0
     },
     "require-dev": {
         "phpstan/phpstan": "^2.3",
         "phpunit/phpunit": "^12.5",
         "squizlabs/php_codesniffer": "^4.0"
+    },
+    "scripts": {
+        "test": "phpunit",
+        "lint": "phpcs",
+        "analyse": "phpstan analyse",
+        "check": [
+            "@lint",
+            "@analyse",
+            "@test"
+        ],
+        "serve": "@php -S localhost:8000 public/index.php"
+    },
+    "scripts-descriptions": {
+        "serve": "Start the development server on localhost:8000"
     }
 }
