@@ -2,7 +2,7 @@
 
 A REST API for booking meeting rooms, written in plain PHP without frameworks or an ORM.
 
-> **Status:** in early development. Authentication, CSRF protection, rate limiting, room management and bookings work. Availability, statistics and the schedule page are not implemented yet.
+> **Status:** in early development. All API endpoints and the schedule page work. The script that completes finished bookings, file logging and CI are not added yet.
 
 ## Goal
 
@@ -107,6 +107,9 @@ Requests with a body are JSON objects with `Content-Type: application/json`. Eve
 | `GET /api/bookings` | authenticated | 200 | 401, 422 |
 | `GET /api/bookings/{id}` | owner or admin | 200 | 401, 404 |
 | `DELETE /api/bookings/{id}` | owner or admin | 204 | 401, 403, 404, 409 |
+| `GET /api/rooms/{id}/availability?date=` | authenticated | 200 | 401, 404, 422 |
+| `GET /api/stats/rooms?from=&to=` | admin | 200 | 401, 403, 422 |
+| `GET /schedule` (HTML) | authenticated | 200 | 401 |
 
 Any endpoint can also return `500`. Unknown routes return `404`, and a wrong method returns `405`.
 
@@ -187,6 +190,42 @@ Rules:
 
 Error codes: `booking_overlap`, `booking_limit_reached`, `room_disabled`, `booking_not_cancellable` (409), `room_capacity_exceeded`, `validation_failed` (422), `room_not_found`, `booking_not_found` (404), `temporarily_unavailable` (503, retry later).
 
+### Availability
+
+`GET /api/rooms/{id}/availability?date=2030-12-01`
+
+```json
+{"data":{"room_id":1,"date":"2030-12-01","timezone":"UTC","is_active":true,"free_slots":[{"starts_at":"2030-12-01T00:00:00Z","ends_at":"2030-12-01T10:00:00Z"},{"starts_at":"2030-12-01T11:00:00Z","ends_at":"2030-12-02T00:00:00Z"}]}}
+```
+
+`date` is a day in `APP_TIMEZONE` (default `UTC`). Rooms are open around the clock. Past time and gaps shorter than 15 minutes are left out. A disabled room has no free slots. The result does not reserve time.
+
+### Statistics
+
+`GET /api/stats/rooms?from=2030-12-01T00:00:00Z&to=2031-01-01T00:00:00Z`
+
+```json
+{"data":[{"room_id":1,"room_name":"Blue","bookings_count":12,"booked_hours":18.5}]}
+```
+
+The period is at most 366 days. Active and completed bookings that overlap it are counted, cancelled ones are not. Hours are limited to the period. In a query string, write `+` in an offset as `%2B`.
+
+### Schedule Page
+
+`GET /schedule` is an HTML page with today's bookings by room, in `APP_TIMEZONE`. Everyone who is logged in sees the booked times. Titles and owner names are shown to the owner and admins only. There is no login form: log in through `POST /api/login` from the same browser, for example with the developer console while `/schedule` is open:
+
+```js
+const { data } = await (await fetch('/api/csrf-token')).json();
+await fetch('/api/login', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': data.csrf_token },
+  body: JSON.stringify({ email: 'alice@example.com', password: 'roombook-dev-password' }),
+});
+location.reload();
+```
+
+The browser must keep the `Secure` cookie, so use HTTPS or a browser that treats `http://localhost` as secure.
+
 ## How Double Booking Is Prevented
 
 1. **The database rejects overlaps.** An exclusion constraint forbids two active bookings of one room with overlapping `[start, end)` ranges. The application does not check with a `SELECT` before the insert, because two requests could both pass such a check.
@@ -211,6 +250,7 @@ Deadlocks and serialization failures are retried up to 3 times. A lock wait long
 | Ownership is checked for every booking; others get 404 | Users cannot read or cancel foreign bookings, or learn that they exist |
 | Same login error for a wrong password and an unknown email | Login does not show which accounts exist |
 | Internal errors are hidden from clients | No internal details leak |
+| All HTML output is escaped, with a `default-src 'self'` Content Security Policy | Stored text cannot run as script |
 
 Registration does show that an email is taken. Hiding this would need email verification.
 

@@ -48,6 +48,11 @@ final readonly class Response
         );
     }
 
+    public static function html(string $body, int $status = 200): self
+    {
+        return new self($status, $body, ['Content-Type' => 'text/html; charset=utf-8']);
+    }
+
     public static function noContent(): self
     {
         return new self(204);

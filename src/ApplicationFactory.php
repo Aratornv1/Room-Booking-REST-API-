@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace Roombook;
 
+use DateTimeZone;
 use PDO;
+use Roombook\Application\Availability\AvailabilityService;
+use Roombook\Application\Availability\FreeSlotCalculator;
 use Roombook\Application\Auth\AuthenticationService;
 use Roombook\Application\Auth\LoginRateLimiter;
 use Roombook\Application\Auth\RegistrationService;
@@ -15,9 +18,12 @@ use Roombook\Domain\User\Role;
 use Roombook\Http\Application;
 use Roombook\Http\Controller\AuthController;
 use Roombook\Http\Controller\BookingController;
+use Roombook\Http\Controller\ReportController;
+use Roombook\Http\Controller\ScheduleController;
 use Roombook\Http\Controller\RoomController;
 use Roombook\Http\ErrorHandler;
 use Roombook\Http\Middleware\Authenticate;
+use Roombook\Http\Middleware\HtmlUnauthorized;
 use Roombook\Http\Middleware\RequireRole;
 use Roombook\Http\Middleware\VerifyCsrfToken;
 use Roombook\Http\Router;
@@ -26,6 +32,7 @@ use Roombook\Infrastructure\Database\Connection;
 use Roombook\Infrastructure\Database\ConnectionFactory;
 use Roombook\Infrastructure\Database\PdoBookingRepository;
 use Roombook\Infrastructure\Database\PdoLoginThrottleRepository;
+use Roombook\Infrastructure\Database\PdoReportReader;
 use Roombook\Infrastructure\Database\PdoRoomRepository;
 use Roombook\Infrastructure\Database\PdoTransactionManager;
 use Roombook\Infrastructure\Database\PdoUserRepository;
@@ -74,10 +81,20 @@ final class ApplicationFactory
             $clock,
         ));
 
+        $timeZone = new DateTimeZone(($env['APP_TIMEZONE'] ?? '') ?: 'UTC');
+        $reader = new PdoReportReader($connection);
+        $reports = new ReportController(
+            new AvailabilityService($roomRepository, $reader, new FreeSlotCalculator(), $clock, $timeZone),
+            $reader,
+            $timeZone,
+        );
+        $schedule = new ScheduleController($reader, $clock, $timeZone);
+
         // Every route that changes data needs the CSRF middleware, after authentication.
         $authenticate = (new Authenticate($session, $users))(...);
         $csrf = (new VerifyCsrfToken($session))(...);
         $admin = (new RequireRole(Role::Admin))(...);
+        $htmlUnauthorized = (new HtmlUnauthorized())(...);
 
         $router = new Router();
         $router->add('GET', '/api/csrf-token', $auth->csrfToken(...));
@@ -91,6 +108,10 @@ final class ApplicationFactory
         $router->add('POST', '/api/bookings', $bookings->create(...), [$authenticate, $csrf]);
         $router->add('GET', '/api/bookings/{id}', $bookings->show(...), [$authenticate]);
         $router->add('DELETE', '/api/bookings/{id}', $bookings->cancel(...), [$authenticate, $csrf]);
+
+        $router->add('GET', '/api/rooms/{id}/availability', $reports->availability(...), [$authenticate]);
+        $router->add('GET', '/api/stats/rooms', $reports->roomStatistics(...), [$authenticate, $admin]);
+        $router->add('GET', '/schedule', $schedule->today(...), [$htmlUnauthorized, $authenticate]);
 
         return new Application($router, new ErrorHandler(new ErrorLogLogger()));
     }
