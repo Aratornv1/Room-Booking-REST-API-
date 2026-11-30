@@ -2,7 +2,7 @@
 
 A REST API for booking meeting rooms, written in plain PHP without frameworks or an ORM.
 
-> **Status:** in early development. The HTTP skeleton (router, request, response and error handling) is in place. No API endpoints are implemented yet.
+> **Status:** in early development. Authentication, CSRF protection, login rate limiting and room management work. Bookings, availability, statistics and the schedule page are not implemented yet.
 
 ## Goal
 
@@ -41,9 +41,44 @@ composer install
 cp .env.example .env
 ```
 
-Then set the database values in `.env`. Never commit this file.
+Then set the database values in `.env`. Never commit this file. Real environment variables take precedence over the file.
 
-Database setup instructions will be added together with the migrations.
+## Database Setup
+
+Create a database user and two databases. The first command asks for a new password.
+
+```bash
+sudo -u postgres createuser --pwprompt roombook
+sudo -u postgres createdb --owner=roombook --encoding=UTF8 roombook
+sudo -u postgres createdb --owner=roombook --encoding=UTF8 roombook_test
+sudo -u postgres psql -c "REVOKE CONNECT, TEMPORARY ON DATABASE roombook, roombook_test FROM PUBLIC;"
+```
+
+Set `DB_PASSWORD` in `.env`, then apply the migrations:
+
+```bash
+bin/migrate          # apply missing migrations
+bin/migrate --seed   # also load development data
+```
+
+Both commands are safe to run again. The migrations enable the `btree_gist` extension.
+
+Seed data works only when `APP_ENV` is `dev` or `test`. It creates the users `admin@example.com` (admin), `alice@example.com` and `bob@example.com`, all with the password `roombook-dev-password`. Sample bookings are dated relative to the day of the first seeding. Never load this data in production.
+
+To change the schema, add a new file `database/migrations/NNNN_description.sql`. Do not edit applied files, and do not use `BEGIN` or `COMMIT` in them.
+
+## Database Schema
+
+| Table | Content |
+|---|---|
+| `users` | Accounts with a unique lowercase email, a password hash and a role |
+| `rooms` | Unique name, capacity from 1 to 500, active flag |
+| `bookings` | Room, owner, title, time in UTC, status and cancellation data |
+| `booking_attendees` | Email addresses invited to a booking; the owner counts as an attendee but is not stored here |
+| `login_throttles` | Counters for login rate limiting |
+| `schema_migrations` | Applied migration versions |
+
+An exclusion constraint rejects overlapping active bookings of one room. Check constraints limit the duration to 15 minutes to 4 hours and keep cancellation data consistent with the status.
 
 ## Running the Application
 
@@ -51,15 +86,93 @@ Database setup instructions will be added together with the migrations.
 composer serve
 ```
 
-The development server listens on `http://localhost:8000`. It does not read `.env` yet. Until endpoints are added, every route returns `404`:
+The development server listens on `http://localhost:8000`. It is for local development only. Session files are stored in `var/sessions/`, or in `SESSION_PATH` if it is set. This directory must be writable and private to the application user.
+
+The session cookie is `Secure`. Use HTTPS outside local development. Clients differ in whether they send such a cookie to `http://localhost`.
+
+## API
+
+Requests with a body are JSON objects with `Content-Type: application/json`. Every `POST` and `PATCH` request needs the session cookie and the `X-CSRF-Token` header.
+
+| Method and path | Access | Success | Errors |
+|---|---|---|---|
+| `GET /api/csrf-token` | anyone | 200 | |
+| `POST /api/register` | guest | 201 | 400, 403, 409, 413, 415, 422 |
+| `POST /api/login` | guest | 200 | 400, 401, 403, 413, 415, 422, 429 |
+| `POST /api/logout` | authenticated | 204 | 401, 403 |
+| `GET /api/rooms` | authenticated | 200 | 401, 422 |
+| `POST /api/rooms` | admin | 201 | 400, 401, 403, 409, 413, 415, 422 |
+| `PATCH /api/rooms/{id}` | admin | 200 | 400, 401, 403, 404, 409, 413, 415, 422 |
+
+Any endpoint can also return `500`. Unknown routes return `404`, and a wrong method returns `405`.
+
+### Example
 
 ```bash
-curl -i http://localhost:8000/api/rooms
+# 1. Get a token. curl stores the session cookie in cookies.txt.
+curl -c cookies.txt -b cookies.txt http://localhost:8000/api/csrf-token
+# {"data":{"csrf_token":"<token>"}}
+
+# 2. Register. The response status is 201.
+curl -c cookies.txt -b cookies.txt http://localhost:8000/api/register \
+  -H 'Content-Type: application/json' -H 'X-CSRF-Token: <token>' \
+  -d '{"name":"Carol","email":"carol@example.com","password":"correct horse battery"}'
+# {"data":{"id":4,"name":"Carol","email":"carol@example.com","role":"user"}}
+
+# 3. Log in. The session ID and the token change.
+curl -c cookies.txt -b cookies.txt http://localhost:8000/api/login \
+  -H 'Content-Type: application/json' -H 'X-CSRF-Token: <token>' \
+  -d '{"email":"carol@example.com","password":"correct horse battery"}'
+# {"data":{"user":{"id":4,"name":"Carol","role":"user"},"csrf_token":"<new token>"}}
+
+# 4. Log out with the new token. The response status is 204.
+curl -c cookies.txt -b cookies.txt -X POST http://localhost:8000/api/logout \
+  -H 'X-CSRF-Token: <new token>'
 ```
 
+`cookies.txt` contains a session ID. Delete it after use.
+
+Errors have one format:
+
 ```json
-{"error":{"code":"route_not_found","message":"The route was not found.","details":{}}}
+{"error":{"code":"csrf_token_invalid","message":"The CSRF token is missing or invalid.","details":{}}}
 ```
+
+Registration rules: a name of 1 to 100 characters, a valid email of at most 254 characters, and a password of at least 10 characters and at most 72 bytes. Other fields, such as `role`, are rejected.
+
+### Rooms
+
+`GET /api/rooms?min_capacity=6&page=1&per_page=20` returns rooms ordered by name. All parameters are optional; `per_page` is at most 100. Users see only active rooms, and admins see all.
+
+```json
+{"data":[{"id":1,"name":"Blue","capacity":8,"is_active":true}],"meta":{"page":1,"per_page":20,"total":1}}
+```
+
+`POST /api/rooms` with `{"name":"Blue","capacity":8}` returns 201, a `Location` header and the room:
+
+```json
+{"data":{"id":1,"name":"Blue","capacity":8,"is_active":true}}
+```
+
+`PATCH /api/rooms/{id}` takes at least one of `name`, `capacity` and `is_active`, for example `{"is_active":false}`, and returns 200 with the room. Names are unique and have 1 to 100 characters. The capacity is from 1 to 500. Rooms are disabled, never deleted. Disabling a room or reducing its capacity does not change existing bookings.
+
+## Security
+
+| Measure | Why |
+|---|---|
+| Prepared statements for all values | Input never becomes SQL |
+| `password_hash()` and `password_verify()` | Plain passwords are never stored |
+| `HttpOnly`, `Secure`, `SameSite=Lax` session cookie, strict mode | Limits theft and cross-site use of the session |
+| New session ID after login | Prevents session fixation |
+| Sessions end after 30 idle minutes or 8 hours | Limits the use of a stolen session |
+| CSRF token on every request that changes data, also login | Other sites cannot act for the user |
+| 5 login attempts per email and IP, 20 per IP, in 15 minutes; successful logins count toward the IP limit | Slows password guessing, also with parallel requests |
+| Unknown fields are rejected | A client cannot set protected values |
+| Roles are checked on the server, and the user is loaded on each request | A client cannot grant itself permissions, and role changes apply at once |
+| Same login error for a wrong password and an unknown email | Login does not show which accounts exist |
+| Internal errors are hidden from clients | No internal details leak |
+
+Registration does show that an email is taken. Hiding this would need email verification.
 
 ## Tests and Code Quality
 
@@ -69,6 +182,14 @@ composer lint      # PSR-12 check
 composer analyse   # PHPStan
 composer check     # all of the above
 ```
+
+Integration tests need the `curl` and `posix` PHP extensions, Linux and a separate database. They start a local PHP server. They **delete all its data**. Create the file `.env.test`, which Git ignores:
+
+```bash
+(umask 077; sed -e 's/^APP_ENV=.*/APP_ENV=test/' -e 's/^DB_NAME=.*/DB_NAME=roombook_test/' .env > .env.test)
+```
+
+Without this file the integration tests are skipped. They run only when `APP_ENV` is `test` and the database name ends with `_test`. Real environment variables take precedence over the file, so do not export `DB_*` variables for another database in the same shell.
 
 ## Project Structure
 

@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Roombook\ApplicationFactory;
 use Roombook\Http\Request;
 use Roombook\Http\Response;
+use Roombook\Infrastructure\Config\Env;
 
 ini_set('display_errors', '0');
 ini_set('log_errors', '1');
@@ -44,7 +45,7 @@ set_error_handler(static function (int $severity, string $message, string $file,
 try {
     require __DIR__ . '/../vendor/autoload.php';
 
-    ApplicationFactory::create()->handle(Request::fromGlobals())->send();
+    ApplicationFactory::create(Env::load(__DIR__ . '/../.env'))->handle(Request::fromGlobals())->send();
 } catch (Throwable $exception) {
     // Reached only when the application cannot be built or the response cannot be sent.
     error_log($exception::class . ' in ' . $exception->getFile() . ':' . $exception->getLine());

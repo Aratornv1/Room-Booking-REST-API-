@@ -2,6 +2,7 @@ parameters:
     level: max
     phpVersion: 80300
     paths:
+        - bin/migrate
         - public
         - src
         - tests
