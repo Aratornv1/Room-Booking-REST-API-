@@ -2,7 +2,7 @@
 
 A REST API for booking meeting rooms, written in plain PHP without frameworks or an ORM.
 
-> **Status:** in early development. The project setup is in place; the API is not implemented yet.
+> **Status:** in early development. The HTTP skeleton (router, request, response and error handling) is in place. No API endpoints are implemented yet.
 
 ## Goal
 
@@ -43,7 +43,32 @@ cp .env.example .env
 
 Then set the database values in `.env`. Never commit this file.
 
-Database setup, application start and test instructions will be added together with the code.
+Database setup instructions will be added together with the migrations.
+
+## Running the Application
+
+```bash
+composer serve
+```
+
+The development server listens on `http://localhost:8000`. It does not read `.env` yet. Until endpoints are added, every route returns `404`:
+
+```bash
+curl -i http://localhost:8000/api/rooms
+```
+
+```json
+{"error":{"code":"route_not_found","message":"The route was not found.","details":{}}}
+```
+
+## Tests and Code Quality
+
+```bash
+composer test      # PHPUnit
+composer lint      # PSR-12 check
+composer analyse   # PHPStan
+composer check     # all of the above
+```
 
 ## Project Structure
 
