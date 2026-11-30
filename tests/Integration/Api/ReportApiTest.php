@@ -106,6 +106,20 @@ final class ReportApiTest extends BookingApiTestCase
         ], $response->json()['data']);
     }
 
+    public function testStatisticsIncludeTheLongestBookingThatReachesIntoThePeriod(): void
+    {
+        $admin = $this->loggedInAs(Role::Admin);
+        // Starts 3 hours 59 minutes before the period and lasts 4 hours.
+        $this->insertBooking(1, '2029-12-31T20:01:00Z', '2030-01-01T00:01:00Z', 'completed');
+
+        $response = $admin->request('GET', '/api/stats/rooms?from=2030-01-01T00:00:00Z&to=2030-01-02T00:00:00Z');
+
+        self::assertSame(
+            [['room_id' => 1, 'room_name' => 'Blue', 'bookings_count' => 1, 'booked_hours' => 0.02]],
+            $response->json()['data'],
+        );
+    }
+
     public function testOnlyAdminsSeeStatistics(): void
     {
         $query = '/api/stats/rooms?from=2030-01-01T00:00:00Z&to=2030-02-01T00:00:00Z';

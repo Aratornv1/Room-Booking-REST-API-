@@ -2,13 +2,11 @@
 
 A REST API for booking meeting rooms, written in plain PHP without frameworks or an ORM.
 
-> **Status:** in early development. All API endpoints and the schedule page work. The script that completes finished bookings, file logging and CI are not added yet.
-
 ## Goal
 
 Two users must never be able to book the same room for overlapping time, even if their requests arrive at the same moment. A user can have no more than 3 future active bookings, also under simultaneous requests.
 
-## Planned Features
+## Features
 
 - Registration, login and logout with session authentication and CSRF protection
 - Login rate limiting
@@ -177,7 +175,25 @@ Response `201` with a `Location` header:
 {"data":{"id":1,"title":"Sprint planning","status":"active","starts_at":"2030-12-01T10:00:00Z","ends_at":"2030-12-01T11:00:00Z","room":{"id":1,"name":"Blue"},"owner_id":2,"attendees":["bob@example.com"]}}
 ```
 
-`GET /api/bookings?status=active&page=1&per_page=20` returns `data` and `meta`, newest start first. Users get their own bookings, admins get all. `GET /api/bookings/{id}` returns one booking. Another user's booking gives `404`, the same as a missing one. `DELETE /api/bookings/{id}` cancels a booking and returns `204`. The booking stays in the history.
+`GET /api/bookings?status=active&page=1&per_page=20` returns `200`, newest start first. All parameters are optional. Users get their own bookings, admins get all.
+
+```json
+{"data":[{"id":1,"title":"Sprint planning","status":"active","starts_at":"2030-12-01T10:00:00Z","ends_at":"2030-12-01T11:00:00Z","room":{"id":1,"name":"Blue"},"owner_id":2,"attendees":["bob@example.com"]}],"meta":{"page":1,"per_page":20,"total":1}}
+```
+
+`GET /api/bookings/1` returns `200` with one booking:
+
+```json
+{"data":{"id":1,"title":"Sprint planning","status":"active","starts_at":"2030-12-01T10:00:00Z","ends_at":"2030-12-01T11:00:00Z","room":{"id":1,"name":"Blue"},"owner_id":2,"attendees":["bob@example.com"]}}
+```
+
+Another user's booking gives `404`, the same as a missing one:
+
+```json
+{"error":{"code":"booking_not_found","message":"The booking was not found.","details":{}}}
+```
+
+`DELETE /api/bookings/1` with the `X-CSRF-Token` header cancels a booking and returns `204` without a body. The booking stays in the history.
 
 Rules:
 
@@ -251,8 +267,45 @@ Deadlocks and serialization failures are retried up to 3 times. A lock wait long
 | Same login error for a wrong password and an unknown email | Login does not show which accounts exist |
 | Internal errors are hidden from clients | No internal details leak |
 | All HTML output is escaped, with a `default-src 'self'` Content Security Policy | Stored text cannot run as script |
+| Secrets come from environment variables; `.env` is not committed | Passwords stay out of the repository |
+| Logs never contain request bodies, headers, passwords, tokens or session IDs | A leaked log does not give access to accounts |
 
 Registration does show that an email is taken. Hiding this would need email verification.
+
+## Scheduled Task
+
+`bin/complete-bookings` marks active bookings that have ended as `completed`. It is safe to run repeatedly:
+
+```bash
+bin/complete-bookings
+# Completed bookings: 2
+```
+
+Run it every 5 minutes with cron. Open `crontab -e` as the application user and add the line from [deploy/crontab.example](deploy/crontab.example) with the real path. The script reads `.env` from the project directory, so it works with the empty environment of cron. It exits with code 1 on failure and writes the error to standard error.
+
+A finished booking can stay `active` for a few minutes. This does not affect new bookings or the limit, which look only at future times.
+
+## Logging
+
+The application writes JSON lines to `LOG_PATH` (default `var/log/app.log`). Every request gets one entry with the request ID, method, path, status, duration and user ID. Unexpected errors add an entry with the same request ID and a stack trace without argument values. The request ID is also in the `X-Request-ID` response header.
+
+```json
+{"time":"2030-12-01T10:00:00Z","level":"info","message":"Request handled","request_id":"4f9c0d6a1b2e8f7a9c3d5e1f0a2b4c6d","method":"POST","path":"/api/bookings","status":201,"duration_ms":12,"user_id":2}
+```
+
+Request bodies, headers, cookies and query strings are never logged. Messages of unexpected exceptions are logged, so code must not put secrets into them. If the file cannot be written, entries go to the PHP error log.
+
+### Permissions
+
+The application creates the log directory with mode `750` and the file with `640`. If the web server and cron run as different users, give them a shared group that can write both:
+
+```bash
+sudo chgrp -R <shared-group> var/log
+sudo chmod 2770 var/log
+sudo chmod 660 var/log/app.log
+```
+
+The set-group-ID bit keeps the group on new files. The application creates a new file with mode `640`, so after deleting or rotating the log, create the new file with mode `660` first.
 
 ## Tests and Code Quality
 
@@ -262,6 +315,8 @@ composer lint      # PSR-12 check
 composer analyse   # PHPStan
 composer check     # all of the above
 ```
+
+GitHub Actions runs the same checks on pull requests and on `main`, with PHP 8.3 and PostgreSQL 15, and with PHP 8.5 and PostgreSQL 18. In CI a skipped test fails the run.
 
 Integration tests need the `curl` PHP extension, Linux and a separate database. They start several local PHP servers. They **delete all its data**. Create the file `.env.test`, which Git ignores:
 
@@ -273,13 +328,14 @@ Without this file the integration tests are skipped. They run only when `APP_ENV
 
 ## Project Structure
 
-The planned layout:
-
 ```
 public/      Single web entry point
 src/         Domain, Application, Infrastructure and Http layers
-database/    SQL migrations and seed data
+database/    SQL migrations, seed data and the query plan script
 bin/         Command-line scripts
+deploy/      Cron example
 tests/       Unit and integration tests
-docs/        Design and debugging notes
+docs/        Design, debugging, query plans and Xdebug notes
 ```
+
+More documentation: [design](docs/design.md), [debugging notes](docs/debugging.md), [query plans](docs/explain.md) and [Xdebug setup](docs/xdebug.md).

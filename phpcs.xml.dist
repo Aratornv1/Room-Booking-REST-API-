@@ -3,6 +3,7 @@
     <arg name="colors"/>
     <arg value="p"/>
     <rule ref="PSR12"/>
+    <file>bin/complete-bookings</file>
     <file>bin/migrate</file>
     <file>public</file>
     <file>src</file>

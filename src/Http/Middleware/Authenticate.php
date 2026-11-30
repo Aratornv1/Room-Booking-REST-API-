@@ -9,6 +9,7 @@ use Roombook\Application\Session\SessionInterface;
 use Roombook\Domain\User\UserRepositoryInterface;
 use Roombook\Http\Exception\HttpException;
 use Roombook\Http\Request;
+use Roombook\Http\RequestContext;
 use Roombook\Http\Response;
 
 final readonly class Authenticate
@@ -16,6 +17,7 @@ final readonly class Authenticate
     public function __construct(
         private SessionInterface $session,
         private UserRepositoryInterface $users,
+        private RequestContext $context,
     ) {
     }
 
@@ -31,6 +33,8 @@ final readonly class Authenticate
             $user = $this->users->findById($userId);
 
             if ($user !== null) {
+                $this->context->userId = $user->id;
+
                 return $next($request->withUser($user));
             }
 

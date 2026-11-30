@@ -6,6 +6,7 @@ namespace Roombook\Infrastructure\Database;
 
 use DateTimeImmutable;
 use PDOException;
+use Roombook\Application\Booking\BookingCompletionInterface;
 use Roombook\Domain\Booking\Booking;
 use Roombook\Domain\Booking\BookingRepositoryInterface;
 use Roombook\Domain\Booking\BookingStatus;
@@ -13,7 +14,7 @@ use Roombook\Domain\Booking\Exception\BookingOverlapException;
 use Roombook\Domain\Booking\TimeSlot;
 use RuntimeException;
 
-final readonly class PdoBookingRepository implements BookingRepositoryInterface
+final readonly class PdoBookingRepository implements BookingRepositoryInterface, BookingCompletionInterface
 {
     private const string TIME_FORMAT = 'Y-m-d H:i:s.uP';
 
@@ -135,6 +136,16 @@ final readonly class PdoBookingRepository implements BookingRepositoryInterface
         ]);
 
         return $statement->rowCount() === 1;
+    }
+
+    public function completeFinished(DateTimeImmutable $now): int
+    {
+        $statement = $this->connection->pdo()->prepare(
+            "UPDATE bookings SET status = 'completed' WHERE status = 'active' AND ends_at <= :now",
+        );
+        $statement->execute(['now' => $now->format(self::TIME_FORMAT)]);
+
+        return $statement->rowCount();
     }
 
     /**

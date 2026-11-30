@@ -26,6 +26,7 @@ use Roombook\Http\Middleware\Authenticate;
 use Roombook\Http\Middleware\HtmlUnauthorized;
 use Roombook\Http\Middleware\RequireRole;
 use Roombook\Http\Middleware\VerifyCsrfToken;
+use Roombook\Http\RequestContext;
 use Roombook\Http\Router;
 use Roombook\Infrastructure\Config\DatabaseConfig;
 use Roombook\Infrastructure\Database\Connection;
@@ -36,7 +37,7 @@ use Roombook\Infrastructure\Database\PdoReportReader;
 use Roombook\Infrastructure\Database\PdoRoomRepository;
 use Roombook\Infrastructure\Database\PdoTransactionManager;
 use Roombook\Infrastructure\Database\PdoUserRepository;
-use Roombook\Infrastructure\Logging\ErrorLogLogger;
+use Roombook\Infrastructure\Logging\FileLogger;
 use Roombook\Infrastructure\Session\NativeSession;
 use Roombook\Infrastructure\SystemClock;
 use SensitiveParameter;
@@ -91,7 +92,9 @@ final class ApplicationFactory
         $schedule = new ScheduleController($reader, $clock, $timeZone);
 
         // Every route that changes data needs the CSRF middleware, after authentication.
-        $authenticate = (new Authenticate($session, $users))(...);
+        $context = new RequestContext();
+        $logger = FileLogger::fromEnv($env, dirname(__DIR__));
+        $authenticate = (new Authenticate($session, $users, $context))(...);
         $csrf = (new VerifyCsrfToken($session))(...);
         $admin = (new RequireRole(Role::Admin))(...);
         $htmlUnauthorized = (new HtmlUnauthorized())(...);
@@ -113,6 +116,6 @@ final class ApplicationFactory
         $router->add('GET', '/api/stats/rooms', $reports->roomStatistics(...), [$authenticate, $admin]);
         $router->add('GET', '/schedule', $schedule->today(...), [$htmlUnauthorized, $authenticate]);
 
-        return new Application($router, new ErrorHandler(new ErrorLogLogger()));
+        return new Application($router, new ErrorHandler($logger), $logger, $context);
     }
 }

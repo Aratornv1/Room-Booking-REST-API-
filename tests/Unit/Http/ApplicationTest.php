@@ -8,6 +8,7 @@ use PHPUnit\Framework\TestCase;
 use Roombook\Http\Application;
 use Roombook\Http\ErrorHandler;
 use Roombook\Http\Request;
+use Roombook\Http\RequestContext;
 use Roombook\Http\Response;
 use Roombook\Http\Router;
 use Roombook\Infrastructure\Logging\LoggerInterface;
@@ -20,7 +21,7 @@ final class ApplicationTest extends TestCase
         $logger = $this->createMock(LoggerInterface::class);
         $logger->expects(self::never())->method('error');
 
-        $response = (new Application(new Router(), new ErrorHandler($logger)))
+        $response = (new Application(new Router(), new ErrorHandler($logger), $logger, new RequestContext()))
             ->handle(new Request('GET', '/missing'));
 
         self::assertSame(404, $response->status);
@@ -44,7 +45,8 @@ final class ApplicationTest extends TestCase
             },
         );
 
-        $response = (new Application($router, new ErrorHandler($logger)))->handle(new Request('GET', '/'));
+        $application = new Application($router, new ErrorHandler($logger), $logger, new RequestContext());
+        $response = $application->handle(new Request('GET', '/'));
 
         self::assertSame(500, $response->status);
         self::assertStringContainsString('"code":"internal_error"', $response->body);
@@ -54,7 +56,8 @@ final class ApplicationTest extends TestCase
 
     public function testEveryResponseGetsAUniqueRequestIdAndSecurityHeaders(): void
     {
-        $application = new Application(new Router(), new ErrorHandler(self::createStub(LoggerInterface::class)));
+        $logger = self::createStub(LoggerInterface::class);
+        $application = new Application(new Router(), new ErrorHandler($logger), $logger, new RequestContext());
         $first = $application->handle(new Request('GET', '/'));
         $second = $application->handle(new Request('GET', '/'));
 
