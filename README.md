@@ -2,7 +2,7 @@
 
 A REST API for booking meeting rooms, written in plain PHP without frameworks or an ORM.
 
-> **Status:** in early development. Registration, login, logout, sessions, CSRF protection and login rate limiting work. Rooms, bookings, statistics and the schedule page are not implemented yet.
+> **Status:** in early development. Authentication, CSRF protection, login rate limiting and room management work. Bookings, availability, statistics and the schedule page are not implemented yet.
 
 ## Goal
 
@@ -92,7 +92,7 @@ The session cookie is `Secure`. Use HTTPS outside local development. Clients dif
 
 ## API
 
-Requests with a body are JSON objects with `Content-Type: application/json`. Every `POST` request needs the session cookie and the `X-CSRF-Token` header.
+Requests with a body are JSON objects with `Content-Type: application/json`. Every `POST` and `PATCH` request needs the session cookie and the `X-CSRF-Token` header.
 
 | Method and path | Access | Success | Errors |
 |---|---|---|---|
@@ -100,6 +100,9 @@ Requests with a body are JSON objects with `Content-Type: application/json`. Eve
 | `POST /api/register` | guest | 201 | 400, 403, 409, 413, 415, 422 |
 | `POST /api/login` | guest | 200 | 400, 401, 403, 413, 415, 422, 429 |
 | `POST /api/logout` | authenticated | 204 | 401, 403 |
+| `GET /api/rooms` | authenticated | 200 | 401, 422 |
+| `POST /api/rooms` | admin | 201 | 400, 401, 403, 409, 413, 415, 422 |
+| `PATCH /api/rooms/{id}` | admin | 200 | 400, 401, 403, 404, 409, 413, 415, 422 |
 
 Any endpoint can also return `500`. Unknown routes return `404`, and a wrong method returns `405`.
 
@@ -137,6 +140,22 @@ Errors have one format:
 
 Registration rules: a name of 1 to 100 characters, a valid email of at most 254 characters, and a password of at least 10 characters and at most 72 bytes. Other fields, such as `role`, are rejected.
 
+### Rooms
+
+`GET /api/rooms?min_capacity=6&page=1&per_page=20` returns rooms ordered by name. All parameters are optional; `per_page` is at most 100. Users see only active rooms, and admins see all.
+
+```json
+{"data":[{"id":1,"name":"Blue","capacity":8,"is_active":true}],"meta":{"page":1,"per_page":20,"total":1}}
+```
+
+`POST /api/rooms` with `{"name":"Blue","capacity":8}` returns 201, a `Location` header and the room:
+
+```json
+{"data":{"id":1,"name":"Blue","capacity":8,"is_active":true}}
+```
+
+`PATCH /api/rooms/{id}` takes at least one of `name`, `capacity` and `is_active`, for example `{"is_active":false}`, and returns 200 with the room. Names are unique and have 1 to 100 characters. The capacity is from 1 to 500. Rooms are disabled, never deleted. Disabling a room or reducing its capacity does not change existing bookings.
+
 ## Security
 
 | Measure | Why |
@@ -149,6 +168,7 @@ Registration rules: a name of 1 to 100 characters, a valid email of at most 254 
 | CSRF token on every request that changes data, also login | Other sites cannot act for the user |
 | 5 login attempts per email and IP, 20 per IP, in 15 minutes; successful logins count toward the IP limit | Slows password guessing, also with parallel requests |
 | Unknown fields are rejected | A client cannot set protected values |
+| Roles are checked on the server, and the user is loaded on each request | A client cannot grant itself permissions, and role changes apply at once |
 | Same login error for a wrong password and an unknown email | Login does not show which accounts exist |
 | Internal errors are hidden from clients | No internal details leak |
 

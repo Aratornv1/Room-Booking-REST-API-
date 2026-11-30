@@ -7,6 +7,8 @@ namespace Roombook\Http;
 use Roombook\Application\Auth\Exception\InvalidCredentialsException;
 use Roombook\Application\Auth\Exception\TooManyLoginAttemptsException;
 use Roombook\Domain\Exception\DomainException;
+use Roombook\Domain\Room\RoomNameTakenException;
+use Roombook\Domain\Room\RoomNotFoundException;
 use Roombook\Domain\User\EmailTakenException;
 use Roombook\Http\Exception\HttpException;
 use Roombook\Infrastructure\Logging\LoggerInterface;
@@ -78,6 +80,16 @@ final readonly class ErrorHandler
                 'too_many_login_attempts',
                 'Too many login attempts. Try again later.',
                 headers: ['Retry-After' => (string) $exception->retryAfterSeconds],
+            ),
+            $exception instanceof RoomNotFoundException => new HttpException(
+                404,
+                'room_not_found',
+                'The room was not found.',
+            ),
+            $exception instanceof RoomNameTakenException => new HttpException(
+                409,
+                'room_name_taken',
+                'The room name is already used.',
             ),
             default => null,
         };

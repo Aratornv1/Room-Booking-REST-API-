@@ -1,0 +1,31 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Roombook\Domain\Room;
+
+interface RoomRepositoryInterface
+{
+    /**
+     * Returns rooms ordered by name and ID.
+     *
+     * @return list<Room>
+     */
+    public function find(int $minCapacity, bool $includeInactive, int $limit, int $offset): array;
+
+    public function count(int $minCapacity, bool $includeInactive): int;
+
+    /**
+     * @throws RoomNameTakenException
+     */
+    public function create(string $name, int $capacity): Room;
+
+    /**
+     * Changes only the values that are not null.
+     *
+     * @return Room|null Null if the room does not exist
+     *
+     * @throws RoomNameTakenException
+     */
+    public function update(int $id, ?string $name, ?int $capacity, ?bool $isActive): ?Room;
+}
