@@ -27,14 +27,7 @@ final class AuthInput
     {
         $fields = new Fields($data, ['name', 'email', 'password']);
 
-        $name = trim($fields->string('name'));
-        $length = mb_strlen($name);
-
-        if ($length < 1 || $length > self::MAX_NAME_LENGTH) {
-            $fields->error('name', 'Must have from 1 to ' . self::MAX_NAME_LENGTH . ' characters.');
-        } elseif (preg_match('/\p{Cc}/u', $name) === 1) {
-            $fields->error('name', 'Must not contain control characters.');
-        }
+        $name = $fields->text('name', self::MAX_NAME_LENGTH);
 
         $email = self::email($fields);
 

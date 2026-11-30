@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Roombook\Tests\Integration\Api;
 
+use Roombook\Domain\User\Role;
 use Roombook\Tests\Integration\DatabaseTestCase;
 use RuntimeException;
 
@@ -59,6 +60,32 @@ abstract class ApiTestCase extends DatabaseTestCase
     protected function client(): ApiClient
     {
         return new ApiClient(self::$baseUrl);
+    }
+
+    /**
+     * Creates a user in the database and logs in through the API.
+     */
+    protected function loggedInAs(Role $role): ApiClient
+    {
+        $email = $role->value . '-' . bin2hex(random_bytes(4)) . '@example.com';
+        $this->pdo
+            ->prepare(
+                'INSERT INTO users (name, email, password_hash, role)
+                 VALUES (:name, :email, :password_hash, :role)',
+            )
+            ->execute([
+                'name' => 'Test',
+                'email' => $email,
+                'password_hash' => password_hash('test password', PASSWORD_BCRYPT, ['cost' => 4]),
+                'role' => $role->value,
+            ]);
+
+        $client = $this->client();
+        $client->fetchCsrfToken();
+        $response = $client->request('POST', '/api/login', ['email' => $email, 'password' => 'test password']);
+        $client->csrfToken = $response->string('data', 'csrf_token');
+
+        return $client;
     }
 
     protected function serverLog(): string

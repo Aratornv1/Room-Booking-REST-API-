@@ -24,6 +24,16 @@ final readonly class ApiResponse
     }
 
     /**
+     * @return array<array-key, mixed>
+     */
+    public function json(): array
+    {
+        $value = json_decode($this->body, true, 64, JSON_THROW_ON_ERROR);
+
+        return is_array($value) ? $value : throw new RuntimeException('Not a JSON object: ' . $this->body);
+    }
+
+    /**
      * Returns a string value of the JSON body, for example at "error", "code".
      */
     public function string(string ...$path): string
