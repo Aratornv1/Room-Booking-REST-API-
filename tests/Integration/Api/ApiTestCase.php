@@ -9,34 +9,37 @@ use Roombook\Tests\Integration\DatabaseTestCase;
 use RuntimeException;
 
 /**
- * Runs the application on a real PHP server that uses the test database.
+ * Runs the application on real PHP servers that use the test database.
+ *
+ * Each server is a separate process that handles one request at a time. Simultaneous requests
+ * must go to different servers. PHP_CLI_SERVER_WORKERS is not enough, because one worker can
+ * accept two connections and then handle them one after another.
  */
 abstract class ApiTestCase extends DatabaseTestCase
 {
-    /** @var resource|null */
-    private static $server = null;
+    protected const int SERVER_COUNT = 4;
 
-    private static string $baseUrl = '';
+    /** @var list<resource> */
+    private static array $servers = [];
+
+    /** @var list<string> */
+    private static array $baseUrls = [];
 
     protected static string $directory = '';
 
     public static function tearDownAfterClass(): void
     {
-        if (self::$server === null) {
+        if (self::$servers === []) {
             return;
         }
 
-        $pid = proc_get_status(self::$server)['pid'];
-        // The workers do not stop with the main process.
-        $children = (string) @file_get_contents("/proc/$pid/task/$pid/children");
-
-        foreach (preg_split('/\s+/', $children, -1, PREG_SPLIT_NO_EMPTY) ?: [] as $child) {
-            posix_kill((int) $child, 15);
+        foreach (self::$servers as $server) {
+            proc_terminate($server);
+            proc_close($server);
         }
 
-        proc_terminate(self::$server);
-        proc_close(self::$server);
-        self::$server = null;
+        self::$servers = [];
+        self::$baseUrls = [];
 
         foreach (glob(self::$directory . '/sessions/*') ?: [] as $file) {
             unlink($file);
@@ -49,23 +52,43 @@ abstract class ApiTestCase extends DatabaseTestCase
 
     protected function setUp(): void
     {
-        // Skips the test if there is no test database, so the server never starts without one.
+        // Skips the test if there is no test database, so no server starts without one.
         parent::setUp();
 
-        if (self::$server === null) {
-            self::startServer();
+        if (self::$servers === []) {
+            self::startServers();
         }
     }
 
-    protected function client(): ApiClient
+    protected function client(int $server = 0): ApiClient
     {
-        return new ApiClient(self::$baseUrl);
+        return new ApiClient(self::$baseUrls[$server % self::SERVER_COUNT]);
+    }
+
+    /**
+     * Returns the same session, with its requests sent to another server.
+     */
+    protected function onServer(ApiClient $client, int $server): ApiClient
+    {
+        $moved = $this->client($server);
+        $moved->sessionId = $client->sessionId;
+        $moved->csrfToken = $client->csrfToken;
+
+        return $moved;
     }
 
     /**
      * Creates a user in the database and logs in through the API.
      */
     protected function loggedInAs(Role $role): ApiClient
+    {
+        return $this->loginClient($this->createUser($role));
+    }
+
+    /**
+     * @return string The email of the new user
+     */
+    protected function createUser(Role $role): string
     {
         $email = $role->value . '-' . bin2hex(random_bytes(4)) . '@example.com';
         $this->pdo
@@ -80,6 +103,14 @@ abstract class ApiTestCase extends DatabaseTestCase
                 'role' => $role->value,
             ]);
 
+        return $email;
+    }
+
+    /**
+     * Starts a new session for a user made by createUser().
+     */
+    protected function loginClient(string $email): ApiClient
+    {
         $client = $this->client();
         $client->fetchCsrfToken();
         $response = $client->request('POST', '/api/login', ['email' => $email, 'password' => 'test password']);
@@ -93,11 +124,18 @@ abstract class ApiTestCase extends DatabaseTestCase
         return (string) file_get_contents(self::$directory . '/server.log');
     }
 
-    private static function startServer(): void
+    private static function startServers(): void
     {
         self::$directory = sys_get_temp_dir() . '/roombook-test-' . bin2hex(random_bytes(6));
         mkdir(self::$directory, 0700);
 
+        for ($number = 0; $number < self::SERVER_COUNT; $number++) {
+            self::startServer();
+        }
+    }
+
+    private static function startServer(): void
+    {
         $socket = stream_socket_server('tcp://127.0.0.1:0');
 
         if ($socket === false) {
@@ -109,24 +147,24 @@ abstract class ApiTestCase extends DatabaseTestCase
 
         $root = (string) realpath(self::ROOT);
         $log = ['file', self::$directory . '/server.log', 'a'];
+        // Real variables take precedence over .env, so the server uses the test database.
+        $environment = array_merge(self::testEnv(), ['SESSION_PATH' => self::$directory . '/sessions']);
+        unset($environment['PHP_CLI_SERVER_WORKERS']);
+
         $server = proc_open(
             [PHP_BINARY, '-S', $address, $root . '/public/index.php'],
             [1 => $log, 2 => $log],
             $pipes,
             $root,
-            // Real variables take precedence over .env, so the server uses the test database.
-            array_merge(self::testEnv(), [
-                'SESSION_PATH' => self::$directory . '/sessions',
-                'PHP_CLI_SERVER_WORKERS' => '4',
-            ]),
+            $environment,
         );
 
         if ($server === false) {
             throw new RuntimeException('Cannot start the test server.');
         }
 
-        self::$server = $server;
-        self::$baseUrl = 'http://' . $address;
+        self::$servers[] = $server;
+        self::$baseUrls[] = 'http://' . $address;
 
         for ($attempt = 0; $attempt < 100; $attempt++) {
             $connection = @stream_socket_client('tcp://' . $address);

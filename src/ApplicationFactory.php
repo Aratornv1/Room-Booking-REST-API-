@@ -8,10 +8,13 @@ use PDO;
 use Roombook\Application\Auth\AuthenticationService;
 use Roombook\Application\Auth\LoginRateLimiter;
 use Roombook\Application\Auth\RegistrationService;
+use Roombook\Application\Booking\BookingService;
 use Roombook\Application\Room\RoomService;
+use Roombook\Domain\Booking\BookingPolicy;
 use Roombook\Domain\User\Role;
 use Roombook\Http\Application;
 use Roombook\Http\Controller\AuthController;
+use Roombook\Http\Controller\BookingController;
 use Roombook\Http\Controller\RoomController;
 use Roombook\Http\ErrorHandler;
 use Roombook\Http\Middleware\Authenticate;
@@ -21,8 +24,10 @@ use Roombook\Http\Router;
 use Roombook\Infrastructure\Config\DatabaseConfig;
 use Roombook\Infrastructure\Database\Connection;
 use Roombook\Infrastructure\Database\ConnectionFactory;
+use Roombook\Infrastructure\Database\PdoBookingRepository;
 use Roombook\Infrastructure\Database\PdoLoginThrottleRepository;
 use Roombook\Infrastructure\Database\PdoRoomRepository;
+use Roombook\Infrastructure\Database\PdoTransactionManager;
 use Roombook\Infrastructure\Database\PdoUserRepository;
 use Roombook\Infrastructure\Logging\ErrorLogLogger;
 use Roombook\Infrastructure\Session\NativeSession;
@@ -58,7 +63,16 @@ final class ApplicationFactory
             $session,
         );
 
-        $rooms = new RoomController(new RoomService(new PdoRoomRepository($connection)));
+        $roomRepository = new PdoRoomRepository($connection);
+        $rooms = new RoomController(new RoomService($roomRepository));
+        $bookings = new BookingController(new BookingService(
+            new PdoBookingRepository($connection),
+            $roomRepository,
+            $users,
+            new PdoTransactionManager($connection),
+            new BookingPolicy(),
+            $clock,
+        ));
 
         // Every route that changes data needs the CSRF middleware, after authentication.
         $authenticate = (new Authenticate($session, $users))(...);
@@ -73,6 +87,10 @@ final class ApplicationFactory
         $router->add('GET', '/api/rooms', $rooms->list(...), [$authenticate]);
         $router->add('POST', '/api/rooms', $rooms->create(...), [$authenticate, $csrf, $admin]);
         $router->add('PATCH', '/api/rooms/{id}', $rooms->update(...), [$authenticate, $csrf, $admin]);
+        $router->add('GET', '/api/bookings', $bookings->list(...), [$authenticate]);
+        $router->add('POST', '/api/bookings', $bookings->create(...), [$authenticate, $csrf]);
+        $router->add('GET', '/api/bookings/{id}', $bookings->show(...), [$authenticate]);
+        $router->add('DELETE', '/api/bookings/{id}', $bookings->cancel(...), [$authenticate, $csrf]);
 
         return new Application($router, new ErrorHandler(new ErrorLogLogger()));
     }

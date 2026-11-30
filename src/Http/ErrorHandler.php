@@ -6,6 +6,14 @@ namespace Roombook\Http;
 
 use Roombook\Application\Auth\Exception\InvalidCredentialsException;
 use Roombook\Application\Auth\Exception\TooManyLoginAttemptsException;
+use Roombook\Application\Exception\TemporarilyUnavailableException;
+use Roombook\Domain\Booking\Exception\BookingInPastException;
+use Roombook\Domain\Booking\Exception\BookingLimitReachedException;
+use Roombook\Domain\Booking\Exception\BookingNotCancellableException;
+use Roombook\Domain\Booking\Exception\BookingNotFoundException;
+use Roombook\Domain\Booking\Exception\BookingOverlapException;
+use Roombook\Domain\Booking\Exception\RoomCapacityExceededException;
+use Roombook\Domain\Booking\Exception\RoomDisabledException;
 use Roombook\Domain\Exception\DomainException;
 use Roombook\Domain\Room\RoomNameTakenException;
 use Roombook\Domain\Room\RoomNotFoundException;
@@ -90,6 +98,48 @@ final readonly class ErrorHandler
                 409,
                 'room_name_taken',
                 'The room name is already used.',
+            ),
+            $exception instanceof BookingNotFoundException => new HttpException(
+                404,
+                'booking_not_found',
+                'The booking was not found.',
+            ),
+            $exception instanceof BookingOverlapException => new HttpException(
+                409,
+                'booking_overlap',
+                'The room is already booked for this time.',
+            ),
+            $exception instanceof BookingLimitReachedException => new HttpException(
+                409,
+                'booking_limit_reached',
+                'You already have 3 future active bookings.',
+            ),
+            $exception instanceof RoomDisabledException => new HttpException(
+                409,
+                'room_disabled',
+                'The room does not accept bookings.',
+            ),
+            $exception instanceof BookingNotCancellableException => new HttpException(
+                409,
+                'booking_not_cancellable',
+                'Only an active booking that has not started can be cancelled.',
+            ),
+            $exception instanceof RoomCapacityExceededException => new HttpException(
+                422,
+                'room_capacity_exceeded',
+                'There are more attendees than the room capacity, including the owner.',
+            ),
+            $exception instanceof BookingInPastException => new HttpException(
+                422,
+                'validation_failed',
+                'The request data is invalid.',
+                ['starts_at' => 'Must be in the future.'],
+            ),
+            $exception instanceof TemporarilyUnavailableException => new HttpException(
+                503,
+                'temporarily_unavailable',
+                'The server is busy. Try again.',
+                headers: ['Retry-After' => '1'],
             ),
             default => null,
         };

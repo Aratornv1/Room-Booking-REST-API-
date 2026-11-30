@@ -2,7 +2,7 @@
 
 A REST API for booking meeting rooms, written in plain PHP without frameworks or an ORM.
 
-> **Status:** in early development. Authentication, CSRF protection, login rate limiting and room management work. Bookings, availability, statistics and the schedule page are not implemented yet.
+> **Status:** in early development. Authentication, CSRF protection, rate limiting, room management and bookings work. Availability, statistics and the schedule page are not implemented yet.
 
 ## Goal
 
@@ -92,7 +92,7 @@ The session cookie is `Secure`. Use HTTPS outside local development. Clients dif
 
 ## API
 
-Requests with a body are JSON objects with `Content-Type: application/json`. Every `POST` and `PATCH` request needs the session cookie and the `X-CSRF-Token` header.
+Requests with a body are JSON objects with `Content-Type: application/json`. Every `POST`, `PATCH` and `DELETE` request needs the session cookie and the `X-CSRF-Token` header.
 
 | Method and path | Access | Success | Errors |
 |---|---|---|---|
@@ -103,6 +103,10 @@ Requests with a body are JSON objects with `Content-Type: application/json`. Eve
 | `GET /api/rooms` | authenticated | 200 | 401, 422 |
 | `POST /api/rooms` | admin | 201 | 400, 401, 403, 409, 413, 415, 422 |
 | `PATCH /api/rooms/{id}` | admin | 200 | 400, 401, 403, 404, 409, 413, 415, 422 |
+| `POST /api/bookings` | authenticated | 201 | 400, 401, 403, 404, 409, 413, 415, 422, 503 |
+| `GET /api/bookings` | authenticated | 200 | 401, 422 |
+| `GET /api/bookings/{id}` | owner or admin | 200 | 401, 404 |
+| `DELETE /api/bookings/{id}` | owner or admin | 204 | 401, 403, 404, 409 |
 
 Any endpoint can also return `500`. Unknown routes return `404`, and a wrong method returns `405`.
 
@@ -156,6 +160,41 @@ Registration rules: a name of 1 to 100 characters, a valid email of at most 254 
 
 `PATCH /api/rooms/{id}` takes at least one of `name`, `capacity` and `is_active`, for example `{"is_active":false}`, and returns 200 with the room. Names are unique and have 1 to 100 characters. The capacity is from 1 to 500. Rooms are disabled, never deleted. Disabling a room or reducing its capacity does not change existing bookings.
 
+### Bookings
+
+`POST /api/bookings`:
+
+```json
+{"room_id":1,"title":"Sprint planning","starts_at":"2030-12-01T12:00:00+02:00","ends_at":"2030-12-01T13:00:00+02:00","attendees":["bob@example.com"]}
+```
+
+Response `201` with a `Location` header:
+
+```json
+{"data":{"id":1,"title":"Sprint planning","status":"active","starts_at":"2030-12-01T10:00:00Z","ends_at":"2030-12-01T11:00:00Z","room":{"id":1,"name":"Blue"},"owner_id":2,"attendees":["bob@example.com"]}}
+```
+
+`GET /api/bookings?status=active&page=1&per_page=20` returns `data` and `meta`, newest start first. Users get their own bookings, admins get all. `GET /api/bookings/{id}` returns one booking. Another user's booking gives `404`, the same as a missing one. `DELETE /api/bookings/{id}` cancels a booking and returns `204`. The booking stays in the history.
+
+Rules:
+
+- Times need a time zone, whole minutes and `Z` or an offset. They are stored and returned in UTC.
+- A booking lasts from 15 minutes to 4 hours and starts in the future.
+- Bookings of one room do not overlap. 10:00-11:00 and 11:00-12:00 are allowed.
+- **The owner counts as an attendee.** `attendees` lists only the guests, by email, and must not include the owner. The owner and guests together fit into the room capacity.
+- A user, also an admin, can have at most 3 future active bookings. A meeting in progress does not count.
+- Only an active booking that has not started can be cancelled, also by an admin.
+
+Error codes: `booking_overlap`, `booking_limit_reached`, `room_disabled`, `booking_not_cancellable` (409), `room_capacity_exceeded`, `validation_failed` (422), `room_not_found`, `booking_not_found` (404), `temporarily_unavailable` (503, retry later).
+
+## How Double Booking Is Prevented
+
+1. **The database rejects overlaps.** An exclusion constraint forbids two active bookings of one room with overlapping `[start, end)` ranges. The application does not check with a `SELECT` before the insert, because two requests could both pass such a check.
+2. **A user row lock protects the limit.** Every booking transaction first locks the user with `FOR NO KEY UPDATE`. A second request of the same user waits, and then counts the booking of the first. This needs the `READ COMMITTED` isolation level.
+3. **A room row lock keeps the room stable.** It stops changes of capacity and active state until commit, and makes bookings of one room run one after another. Without that, simultaneous inserts deadlocked under the constraint.
+
+Deadlocks and serialization failures are retried up to 3 times. A lock wait longer than 5 seconds gives `503`. Concurrency tests send real simultaneous requests to several server processes. Details are in [docs/design.md](docs/design.md), section 5.
+
 ## Security
 
 | Measure | Why |
@@ -169,6 +208,7 @@ Registration rules: a name of 1 to 100 characters, a valid email of at most 254 
 | 5 login attempts per email and IP, 20 per IP, in 15 minutes; successful logins count toward the IP limit | Slows password guessing, also with parallel requests |
 | Unknown fields are rejected | A client cannot set protected values |
 | Roles are checked on the server, and the user is loaded on each request | A client cannot grant itself permissions, and role changes apply at once |
+| Ownership is checked for every booking; others get 404 | Users cannot read or cancel foreign bookings, or learn that they exist |
 | Same login error for a wrong password and an unknown email | Login does not show which accounts exist |
 | Internal errors are hidden from clients | No internal details leak |
 
@@ -183,7 +223,7 @@ composer analyse   # PHPStan
 composer check     # all of the above
 ```
 
-Integration tests need the `curl` and `posix` PHP extensions, Linux and a separate database. They start a local PHP server. They **delete all its data**. Create the file `.env.test`, which Git ignores:
+Integration tests need the `curl` PHP extension, Linux and a separate database. They start several local PHP servers. They **delete all its data**. Create the file `.env.test`, which Git ignores:
 
 ```bash
 (umask 077; sed -e 's/^APP_ENV=.*/APP_ENV=test/' -e 's/^DB_NAME=.*/DB_NAME=roombook_test/' .env > .env.test)

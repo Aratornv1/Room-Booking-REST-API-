@@ -35,6 +35,8 @@ abstract class DatabaseTestCase extends TestCase
         }
 
         $this->pdo = ConnectionFactory::create(DatabaseConfig::fromEnv($env));
+        // A forgotten lock must fail the test run instead of stopping it.
+        $this->pdo->exec("SET lock_timeout = '10s'");
         $this->pdo->exec('DROP SCHEMA IF EXISTS public CASCADE');
         $this->pdo->exec('CREATE SCHEMA public');
         $this->migrator()->migrate();

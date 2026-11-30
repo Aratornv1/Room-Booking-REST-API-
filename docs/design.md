@@ -1,6 +1,6 @@
 # roombook: Design Document
 
-Status: **draft**. This document is written before the code. Decisions that the task leaves open are listed in [section 10](#10-decisions-to-confirm).
+This document was written before the code and is updated when the implementation shows that a decision was wrong. Decisions that the task leaves open are listed in [section 10](#10-decisions).
 
 ## 1. Overview
 
@@ -388,7 +388,7 @@ BEGIN ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '5s';
 
 1. SELECT id, email FROM users WHERE id = :user_id FOR NO KEY UPDATE;
-2. SELECT capacity, is_active FROM rooms WHERE id = :room_id FOR SHARE;
+2. SELECT capacity, is_active FROM rooms WHERE id = :room_id FOR NO KEY UPDATE;
 3. now = clock.now()          -- read after any lock wait
 4. Check: slot starts after now; room is active; 1 + attendees <= capacity
 5. SELECT COUNT(*) FROM bookings
@@ -405,7 +405,8 @@ Any failure rolls back the whole transaction.
 - **Why this works:** a second request of the same user waits at step 1 until the first transaction ends. In `READ COMMITTED`, every statement gets a new snapshot, so the count in step 5 includes the booking that the first transaction committed.
 - **Why not `REPEATABLE READ` here:** the snapshot is fixed by the first query and stays for the whole transaction. After waiting for the lock, the count could still use old data. Changing the isolation level requires revisiting this design.
 - **Why `FOR NO KEY UPDATE`:** it blocks other holders of the same lock but not the `FOR KEY SHARE` locks that foreign key checks take.
-- **Why lock the room with `FOR SHARE`:** bookings for different times do not block each other here, but an admin `PATCH` of the room must wait. So capacity and `is_active` cannot change between the check and the commit.
+- **Why lock the room:** an admin `PATCH` of the room must wait, so capacity and `is_active` cannot change between the check and the commit. The lock also makes bookings of one room run one after another, which prevents the deadlocks described in section 5.4. Bookings of different rooms stay parallel.
+- **The room lock is not the overlap protection.** The exclusion constraint is, also for code that does not take the lock.
 - **Lock order:** user first, then room. A room update locks only the room.
 
 A "future active booking" is one with `status = 'active'` and `starts_at > now`. A meeting in progress does not count. The limit applies to admins too.
@@ -414,7 +415,9 @@ A "future active booking" is one with `status = 'active'` and `starts_at > now`.
 
 ### 5.4 Deadlocks and timeouts
 
-Simultaneous conflicting inserts under an exclusion constraint can produce a deadlock (`40P01`) instead of `23P01`. PostgreSQL aborts one transaction. The application retries the **whole** transaction, at most 3 attempts in total, for `40P01` and `40001`. On retry the loser normally gets `booking_overlap`. If all attempts fail, or the lock wait times out (`55P03`), the response is `503 temporarily_unavailable`.
+Simultaneous conflicting inserts under an exclusion constraint can produce a deadlock (`40P01`) instead of `23P01`. The first design used a shared room lock (`FOR SHARE`). With 4 simultaneous requests, the inserts deadlocked again and again, and requests used up all attempts and got `503` instead of `409` (see `debugging.md`). The exclusive room lock prevents this.
+
+The retry stays as a safety net. The application runs the **whole** transaction again, at most 3 attempts in total, for `40P01` and `40001`. If all attempts fail, or the lock wait times out (`55P03`), the response is `503 temporarily_unavailable`.
 
 ### 5.5 Alternatives considered
 
@@ -422,18 +425,20 @@ Simultaneous conflicting inserts under an exclusion constraint can produce a dea
 |---|---|
 | Check with `SELECT`, then `INSERT` | Has a race |
 | `SERIALIZABLE` isolation | Correct if all related transactions use it and retry, but protection is less visible and failures are more frequent under load |
-| Lock the room row with `FOR UPDATE` and check overlap in PHP | Serializes all bookings of a room and protects only code paths that remember the lock |
+| Lock the room row and check overlap only in PHP | Protects only code paths that remember the lock |
+| Shared room lock with the exclusion constraint | Simultaneous inserts deadlock repeatedly |
 | Advisory locks | Work, but are only a convention between code paths |
 | One row per time slot with a unique key | Forces a fixed time grid and many rows per booking |
 
 ### 5.6 Verification
 
-- Run two real HTTP requests in parallel with `curl_multi` against a server that has several workers (PHP-FPM, or the built-in server with `PHP_CLI_SERVER_WORKERS=4`). The built-in server handles one request at a time by default, which would make the test pass without testing anything.
-- **Use two different sessions**, also for two requests of the same user. PHP's file session handler locks the session, so requests that share a session run one after another.
-- To force the race, a separate test connection locks the room row with `FOR UPDATE`, the test sends both requests, waits until `pg_stat_activity` shows both as waiting for a lock, and releases the lock. For the limit test, the requests use different time slots, and the test connection locks the user row instead; one request then waits on that row and the other waits behind it.
+- Send real HTTP requests in parallel with `curl_multi`. Each request goes to its own server process. `PHP_CLI_SERVER_WORKERS` is not enough, because one worker of the built-in server can accept two connections and handle them one after another.
+- **Use different sessions**, also for requests of the same user. PHP's file session handler locks the session, so requests that share a session run one after another.
+- To force the race, a separate test connection locks the room row with `FOR UPDATE`, the test sends both requests, waits until `pg_stat_activity` shows both as waiting for a lock, and releases the lock. For the limit test, the test connection locks the user row instead, and the requests use **different rooms**, so only the user lock can protect the limit.
+- Each protection was removed once on purpose to check that a test then fails.
 - Overlap test: exactly one `201`, one `409 booking_overlap`, and one row.
 - Limit test: a user with 2 future bookings sends two requests; exactly one `201`, one `409 booking_limit_reached`, and 3 rows.
-- Repeat each test many times in CI.
+- A further test repeats an uncontrolled race of 4 requests 15 times.
 
 ## 6. Security
 
@@ -510,9 +515,9 @@ Environment variables: `APP_ENV`, `APP_TIMEZONE`, `DB_HOST`, `DB_PORT`, `DB_NAME
 
 CI runs PHP_CodeSniffer (PSR-12), PHPStan and PHPUnit with a PostgreSQL service.
 
-## 10. Decisions to Confirm
+## 10. Decisions
 
-| # | Question | Proposed decision |
+| # | Question | Decision |
 |---|---|---|
 | 1 | Database | PostgreSQL |
 | 2 | Does the owner count as an attendee? | Yes |
@@ -526,4 +531,4 @@ CI runs PHP_CodeSniffer (PSR-12), PHPStan and PHPUnit with a PostgreSQL service.
 | 10 | Room working hours | None |
 | 11 | Disabling a room or reducing capacity | Existing bookings stay unchanged |
 | 12 | What do users see on the schedule page? | All booked times; titles and owners only for their own bookings |
-| 13 | How does a person log in to view `/schedule` in a browser? | Open question: the task requires no HTML login form. Without one, login goes through the API from the same browser. A small login page would be an addition to the scope. |
+| 13 | How does a person log in to view `/schedule` in a browser? | Through the API from the same browser. The task requires no HTML login form, so none is added. |

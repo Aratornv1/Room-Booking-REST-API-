@@ -12,10 +12,6 @@ use Roombook\Http\Exception\HttpException;
 
 final class RoomInput
 {
-    private const int DEFAULT_PER_PAGE = 20;
-    private const int MAX_PER_PAGE = 100;
-    private const int MAX_PAGE = 1_000_000;
-
     /**
      * Unknown query parameters are ignored.
      *
@@ -29,8 +25,8 @@ final class RoomInput
 
         $result = new RoomQuery(
             $fields->queryInteger('min_capacity', Room::MIN_CAPACITY, Room::MIN_CAPACITY, Room::MAX_CAPACITY),
-            $fields->queryInteger('page', 1, 1, self::MAX_PAGE),
-            $fields->queryInteger('per_page', self::DEFAULT_PER_PAGE, 1, self::MAX_PER_PAGE),
+            $fields->page(),
+            $fields->perPage(),
         );
         $fields->validate();
 
