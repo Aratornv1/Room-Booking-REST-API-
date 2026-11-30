@@ -1,6 +1,6 @@
 # roombook
 
-A REST API for booking meeting rooms, written in plain PHP without frameworks or an ORM.
+A REST API for booking meeting rooms without double booking, written in plain PHP without frameworks or an ORM.
 
 ## Goal
 
