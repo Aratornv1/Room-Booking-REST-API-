@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Roombook\Http\Input;
 
+use DateTimeImmutable;
 use Roombook\Http\Exception\HttpException;
 
 /**
@@ -122,6 +123,31 @@ final class Fields
         $this->error($field, 'Must be an integer from ' . $min . ' to ' . $max . '.');
 
         return $default;
+    }
+
+    /**
+     * Returns a required date-time with a time zone, in UTC, or null after recording an error.
+     */
+    public function dateTime(string $field): ?DateTimeImmutable
+    {
+        $value = $this->string($field);
+        $time = DateTimeInput::parse($value);
+
+        if ($time === null) {
+            $this->error($field, 'Must be a date and time with a time zone, such as 2030-01-01T10:00:00+02:00.');
+        }
+
+        return $time;
+    }
+
+    public function page(): int
+    {
+        return $this->queryInteger('page', 1, 1, 1_000_000);
+    }
+
+    public function perPage(): int
+    {
+        return $this->queryInteger('per_page', 20, 1, 100);
     }
 
     /**

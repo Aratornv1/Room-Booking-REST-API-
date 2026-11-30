@@ -29,6 +29,17 @@ final readonly class PdoUserRepository implements UserRepositoryInterface
         return self::toUser($statement->fetch());
     }
 
+    public function lock(int $id): void
+    {
+        // Unlike FOR UPDATE, this does not block the key share locks of foreign key checks.
+        $statement = $this->connection->pdo()->prepare('SELECT id FROM users WHERE id = :id FOR NO KEY UPDATE');
+        $statement->execute(['id' => $id]);
+
+        if ($statement->fetchColumn() === false) {
+            throw new RuntimeException('The user to lock does not exist.');
+        }
+    }
+
     public function findByEmail(string $email): ?User
     {
         $statement = $this->connection->pdo()->prepare(

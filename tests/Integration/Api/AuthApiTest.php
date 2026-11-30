@@ -294,7 +294,7 @@ final class AuthApiTest extends ApiTestCase
 
         for ($number = 0; $number < 12; $number++) {
             // Separate sessions, because requests of one session run one after another.
-            $client = $this->client();
+            $client = $this->client($number);
             $client->fetchCsrfToken();
             $headers = [];
             $handle = $client->handle(

@@ -16,6 +16,12 @@ interface RoomRepositoryInterface
     public function count(int $minCapacity, bool $includeInactive): int;
 
     /**
+     * Returns the room and locks it until the end of the current transaction.
+     * Only one transaction can hold this lock, and the room cannot change meanwhile.
+     */
+    public function findAndLock(int $id): ?Room;
+
+    /**
      * @throws RoomNameTakenException
      */
     public function create(string $name, int $capacity): Room;

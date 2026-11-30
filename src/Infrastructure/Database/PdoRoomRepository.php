@@ -50,6 +50,17 @@ final readonly class PdoRoomRepository implements RoomRepositoryInterface
         return is_int($count) ? $count : throw new RuntimeException('Unexpected room count.');
     }
 
+    public function findAndLock(int $id): ?Room
+    {
+        $statement = $this->connection->pdo()->prepare(
+            'SELECT ' . self::COLUMNS . ' FROM rooms WHERE id = :id FOR NO KEY UPDATE',
+        );
+        $statement->execute(['id' => $id]);
+        $row = $statement->fetch();
+
+        return $row === false ? null : self::toRoom($row);
+    }
+
     public function create(string $name, int $capacity): Room
     {
         $statement = $this->connection->pdo()->prepare(
