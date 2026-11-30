@@ -6,8 +6,8 @@ namespace Roombook\Infrastructure\Database;
 
 use Closure;
 use PDOException;
-use Roombook\Application\Exception\TemporarilyUnavailableException;
-use Roombook\Application\TransactionManagerInterface;
+use Roombook\Services\Exception\TemporarilyUnavailableException;
+use Roombook\Services\TransactionManagerInterface;
 use Throwable;
 
 final readonly class PdoTransactionManager implements TransactionManagerInterface

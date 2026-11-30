@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace Roombook\Http\Controller;
 
-use Roombook\Application\Auth\AuthenticationService;
-use Roombook\Application\Auth\RegistrationService;
-use Roombook\Application\Session\SessionInterface;
-use Roombook\Http\Input\AuthInput;
 use Roombook\Http\Request;
 use Roombook\Http\Response;
+use Roombook\Services\Auth\AuthenticationService;
+use Roombook\Services\Auth\RegistrationService;
+use Roombook\Services\Rendering\UserPresenter;
+use Roombook\Services\Session\SessionInterface;
+use Roombook\Services\Validation\LoginValidator;
+use Roombook\Services\Validation\RegisterValidator;
 
 final readonly class AuthController
 {
@@ -17,6 +19,9 @@ final readonly class AuthController
         private RegistrationService $registration,
         private AuthenticationService $authentication,
         private SessionInterface $session,
+        private RegisterValidator $registerValidator,
+        private LoginValidator $loginValidator,
+        private UserPresenter $presenter,
     ) {
     }
 
@@ -27,25 +32,18 @@ final readonly class AuthController
 
     public function register(Request $request): Response
     {
-        $user = $this->registration->register(AuthInput::register($request->json()));
+        $user = $this->registration->register($this->registerValidator->validate($request->json()));
 
-        return Response::json(['data' => [
-            'id' => $user->id,
-            'name' => $user->name,
-            'email' => $user->email,
-            'role' => $user->role->value,
-        ]], 201);
+        return Response::json(['data' => $this->presenter->registered($user)], 201);
     }
 
     public function login(Request $request): Response
     {
-        $user = $this->authentication->authenticate(AuthInput::login($request->json()), $request->remoteAddress);
+        $data = $this->loginValidator->validate($request->json());
+        $user = $this->authentication->authenticate($data, $request->remoteAddress);
         $token = $this->session->logIn($user->id);
 
-        return Response::json(['data' => [
-            'user' => ['id' => $user->id, 'name' => $user->name, 'role' => $user->role->value],
-            'csrf_token' => $token,
-        ]]);
+        return Response::json(['data' => ['user' => $this->presenter->loggedIn($user), 'csrf_token' => $token]]);
     }
 
     public function logout(Request $request): Response

@@ -15,15 +15,28 @@ PostgreSQL is chosen over MySQL because it has exclusion constraints, which let 
 ```
 public/index.php     Single web entry point
 src/Domain/          Entities, enums, value objects, domain exceptions, repository interfaces
-src/Application/     Use-case services, readonly DTOs, interfaces (Clock, TransactionManager)
-src/Infrastructure/  PDO repositories, migrations runner, sessions, logger, configuration
-src/Http/            Request, Response, Router, middleware, controllers, error handler
+src/Services/        Application logic: use cases, business rules, validation, rendering
+src/Infrastructure/  PDO repositories and readers, migrations runner, sessions, file logger, configuration
+src/Http/            Request, Response, Router, middleware, controllers, error handling
 database/            migrations/, seeds/
 bin/                 migrate, complete-bookings
 tests/               Unit/, Integration/
 ```
 
-Dependencies point inward: `Http` and `Infrastructure` depend on `Application` and `Domain`. `Domain` depends on nothing else. Services receive dependencies through the constructor and depend on interfaces such as `BookingRepositoryInterface`, `RoomRepositoryInterface` and `ClockInterface`. Objects are wired by hand in one bootstrap file.
+Dependencies point inward: `Http` and `Infrastructure` depend on `Services` and `Domain`, and `Services` depends on `Domain`. `Domain` depends on nothing else. `Http` does not use `Infrastructure`. A unit test checks these rules; only `ApplicationFactory` connects all layers. Services receive dependencies through the constructor and depend on interfaces such as `BookingRepositoryInterface`, `RoomRepositoryInterface` and `ClockInterface`. Objects are wired by hand in one bootstrap file.
+
+### Services and responsibilities
+
+Each class has one responsibility, so it has one reason to change.
+
+| Folder in `src/Services/` | Content |
+|---|---|
+| `Auth/`, `Booking/`, `Room/`, `Availability/`, `Statistics/`, `Schedule/` | One service for each job, for example `BookingCreationService`, `BookingReadService` and `BookingCancellationService`; the booking rules; DTOs and the interfaces they need |
+| `Validation/` | One validator for each kind of input. Validators return DTOs or value objects, or throw `ValidationException`. They know nothing about HTTP |
+| `Rendering/` | Presenters that build the data of a response, and in `Html/` the page renderers and escaping |
+| `Session/`, `Logging/` | Interfaces that `Infrastructure` implements |
+
+A controller only connects these parts: it validates the input, calls a service and renders the result. `ErrorHandler` asks `ExceptionMapper` for the status code of an error and `UnhandledExceptionLogger` to record an unexpected one.
 
 ### Main domain types
 
@@ -33,7 +46,7 @@ Dependencies point inward: `Http` and `Infrastructure` depend on `Application` a
 | `BookingStatus` | enum | `active`, `cancelled`, `completed` |
 | `TimeSlot` | readonly value object | A valid booking interval |
 | `TimeRange` | readonly value object | Any interval with `end > start`; used for free slots, the schedule day and the statistics period |
-| `BookingPolicy` | domain service | Rules that need context: start in the future, capacity, booking limit |
+| `BookingPolicy` | service in `Services/Booking/` | Rules that need context: start in the future, capacity, booking limit |
 
 `TimeSlot` rejects construction unless all of these hold:
 
@@ -47,7 +60,7 @@ It stores both values in UTC and treats the interval as half-open, `[start, end)
 
 `TimeRange` is separate because a free interval may be longer than 4 hours.
 
-Domain exceptions extend one base `DomainException` class of the project, for example `BookingOverlapException`, `BookingLimitReachedException`, `RoomCapacityExceededException`, `RoomDisabledException` and `BookingNotCancellableException`. Only the HTTP error handler maps them to status codes.
+Domain exceptions extend one base `DomainException` class of the project, for example `BookingOverlapException`, `BookingLimitReachedException`, `RoomCapacityExceededException`, `RoomDisabledException` and `BookingNotCancellableException`. Only `ExceptionMapper` in `Http` maps them to status codes.
 
 ## 3. Database Schema
 

@@ -7,11 +7,14 @@ namespace Roombook\Tests\Unit\Http;
 use PHPUnit\Framework\TestCase;
 use Roombook\Http\Application;
 use Roombook\Http\ErrorHandler;
+use Roombook\Http\ExceptionMapper;
 use Roombook\Http\Request;
 use Roombook\Http\RequestContext;
+use Roombook\Http\RequestLogger;
 use Roombook\Http\Response;
 use Roombook\Http\Router;
-use Roombook\Infrastructure\Logging\LoggerInterface;
+use Roombook\Http\UnhandledExceptionLogger;
+use Roombook\Services\Logging\LoggerInterface;
 use RuntimeException;
 
 final class ApplicationTest extends TestCase
@@ -21,7 +24,7 @@ final class ApplicationTest extends TestCase
         $logger = $this->createMock(LoggerInterface::class);
         $logger->expects(self::never())->method('error');
 
-        $response = (new Application(new Router(), new ErrorHandler($logger), $logger, new RequestContext()))
+        $response = self::application(new Router(), $logger)
             ->handle(new Request('GET', '/missing'));
 
         self::assertSame(404, $response->status);
@@ -45,7 +48,7 @@ final class ApplicationTest extends TestCase
             },
         );
 
-        $application = new Application($router, new ErrorHandler($logger), $logger, new RequestContext());
+        $application = self::application($router, $logger);
         $response = $application->handle(new Request('GET', '/'));
 
         self::assertSame(500, $response->status);
@@ -57,7 +60,7 @@ final class ApplicationTest extends TestCase
     public function testEveryResponseGetsAUniqueRequestIdAndSecurityHeaders(): void
     {
         $logger = self::createStub(LoggerInterface::class);
-        $application = new Application(new Router(), new ErrorHandler($logger), $logger, new RequestContext());
+        $application = self::application(new Router(), $logger);
         $first = $application->handle(new Request('GET', '/'));
         $second = $application->handle(new Request('GET', '/'));
 
@@ -65,5 +68,12 @@ final class ApplicationTest extends TestCase
         self::assertNotSame($first->headers['X-Request-ID'], $second->headers['X-Request-ID']);
         self::assertSame('nosniff', $first->headers['X-Content-Type-Options']);
         self::assertSame('no-store', $first->headers['Cache-Control']);
+    }
+
+    private static function application(Router $router, LoggerInterface $logger): Application
+    {
+        $errorHandler = new ErrorHandler(new ExceptionMapper(), new UnhandledExceptionLogger($logger));
+
+        return new Application($router, $errorHandler, new RequestLogger($logger), new RequestContext());
     }
 }

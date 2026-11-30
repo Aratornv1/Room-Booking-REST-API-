@@ -10,7 +10,7 @@ use PDOStatement;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
-use Roombook\Application\Exception\TemporarilyUnavailableException;
+use Roombook\Services\Exception\TemporarilyUnavailableException;
 use Roombook\Infrastructure\Database\Connection;
 use Roombook\Infrastructure\Database\PdoTransactionManager;
 

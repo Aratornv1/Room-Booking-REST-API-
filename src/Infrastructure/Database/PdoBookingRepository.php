@@ -6,7 +6,6 @@ namespace Roombook\Infrastructure\Database;
 
 use DateTimeImmutable;
 use PDOException;
-use Roombook\Application\Booking\BookingCompletionInterface;
 use Roombook\Domain\Booking\Booking;
 use Roombook\Domain\Booking\BookingRepositoryInterface;
 use Roombook\Domain\Booking\BookingStatus;
@@ -14,18 +13,18 @@ use Roombook\Domain\Booking\Exception\BookingOverlapException;
 use Roombook\Domain\Booking\TimeSlot;
 use RuntimeException;
 
-final readonly class PdoBookingRepository implements BookingRepositoryInterface, BookingCompletionInterface
+final readonly class PdoBookingRepository implements BookingRepositoryInterface
 {
-    private const string TIME_FORMAT = 'Y-m-d H:i:s.uP';
-
     private const string COLUMNS = 'b.id, b.room_id, r.name AS room_name, b.user_id, b.title,
         b.starts_at, b.ends_at, b.status, a.email AS attendee';
 
     private const string JOINS = 'JOIN rooms r ON r.id = b.room_id
         LEFT JOIN booking_attendees a ON a.booking_id = b.id';
 
-    public function __construct(private Connection $connection)
-    {
+    public function __construct(
+        private Connection $connection,
+        private BookingRowMapper $mapper = new BookingRowMapper(),
+    ) {
     }
 
     public function countFuture(int $userId, DateTimeImmutable $now): int
@@ -34,7 +33,7 @@ final readonly class PdoBookingRepository implements BookingRepositoryInterface,
             "SELECT COUNT(*) FROM bookings
              WHERE user_id = :user_id AND status = 'active' AND starts_at > :now",
         );
-        $statement->execute(['user_id' => $userId, 'now' => $now->format(self::TIME_FORMAT)]);
+        $statement->execute(['user_id' => $userId, 'now' => PostgresTime::format($now)]);
         $count = $statement->fetchColumn();
 
         return is_int($count) ? $count : throw new RuntimeException('Unexpected booking count.');
@@ -54,8 +53,8 @@ final readonly class PdoBookingRepository implements BookingRepositoryInterface,
                 'room_id' => $roomId,
                 'user_id' => $ownerId,
                 'title' => $title,
-                'starts_at' => $slot->start->format(self::TIME_FORMAT),
-                'ends_at' => $slot->end->format(self::TIME_FORMAT),
+                'starts_at' => PostgresTime::format($slot->start),
+                'ends_at' => PostgresTime::format($slot->end),
             ]);
         } catch (PDOException $exception) {
             // 23P01 is an exclusion constraint violation.
@@ -89,7 +88,7 @@ final readonly class PdoBookingRepository implements BookingRepositoryInterface,
         );
         $statement->execute(['id' => $id]);
 
-        return self::toBookings($statement->fetchAll())[0] ?? null;
+        return $this->mapper->map($statement->fetchAll())[0] ?? null;
     }
 
     public function find(?int $ownerId, ?BookingStatus $status, int $limit, int $offset): array
@@ -108,7 +107,7 @@ final readonly class PdoBookingRepository implements BookingRepositoryInterface,
         );
         $statement->execute($parameters + ['limit' => $limit, 'offset' => $offset]);
 
-        return self::toBookings($statement->fetchAll());
+        return $this->mapper->map($statement->fetchAll());
     }
 
     public function count(?int $ownerId, ?BookingStatus $status): int
@@ -129,23 +128,13 @@ final readonly class PdoBookingRepository implements BookingRepositoryInterface,
              WHERE id = :id AND status = 'active' AND starts_at > :now",
         );
         $statement->execute([
-            'cancelled_at' => $now->format(self::TIME_FORMAT),
+            'cancelled_at' => PostgresTime::format($now),
             'cancelled_by' => $cancelledBy,
             'id' => $id,
-            'now' => $now->format(self::TIME_FORMAT),
+            'now' => PostgresTime::format($now),
         ]);
 
         return $statement->rowCount() === 1;
-    }
-
-    public function completeFinished(DateTimeImmutable $now): int
-    {
-        $statement = $this->connection->pdo()->prepare(
-            "UPDATE bookings SET status = 'completed' WHERE status = 'active' AND ends_at <= :now",
-        );
-        $statement->execute(['now' => $now->format(self::TIME_FORMAT)]);
-
-        return $statement->rowCount();
     }
 
     /**
@@ -169,60 +158,5 @@ final readonly class PdoBookingRepository implements BookingRepositoryInterface,
         }
 
         return [$conditions === [] ? '' : 'WHERE ' . implode(' AND ', $conditions), $parameters];
-    }
-
-    /**
-     * Groups the joined rows, one per attendee, into bookings. The row order is kept.
-     *
-     * @param array<array-key, mixed> $rows
-     *
-     * @return list<Booking>
-     */
-    private static function toBookings(array $rows): array
-    {
-        $first = [];
-        $attendees = [];
-
-        foreach ($rows as $row) {
-            if (!is_array($row) || !is_int($row['id'])) {
-                throw new RuntimeException('Unexpected booking row.');
-            }
-
-            $first[$row['id']] ??= $row;
-            $attendees[$row['id']] ??= [];
-
-            if (is_string($row['attendee'])) {
-                $attendees[$row['id']][] = $row['attendee'];
-            }
-        }
-
-        $bookings = [];
-
-        foreach ($first as $id => $row) {
-            if (
-                !is_int($row['room_id'])
-                || !is_string($row['room_name'])
-                || !is_int($row['user_id'])
-                || !is_string($row['title'])
-                || !is_string($row['starts_at'])
-                || !is_string($row['ends_at'])
-                || !is_string($row['status'])
-            ) {
-                throw new RuntimeException('Unexpected booking row.');
-            }
-
-            $bookings[] = new Booking(
-                $id,
-                $row['room_id'],
-                $row['room_name'],
-                $row['user_id'],
-                $row['title'],
-                new TimeSlot(new DateTimeImmutable($row['starts_at']), new DateTimeImmutable($row['ends_at'])),
-                BookingStatus::from($row['status']),
-                $attendees[$id],
-            );
-        }
-
-        return $bookings;
     }
 }

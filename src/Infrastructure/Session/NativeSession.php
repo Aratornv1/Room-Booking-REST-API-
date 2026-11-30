@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Roombook\Infrastructure\Session;
 
-use Roombook\Application\ClockInterface;
-use Roombook\Application\Session\SessionInterface;
+use Roombook\Services\ClockInterface;
+use Roombook\Services\Session\SessionInterface;
 use RuntimeException;
 
 /**

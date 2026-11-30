@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Roombook\Http\Middleware;
 
 use Closure;
-use Roombook\Application\Session\SessionInterface;
+use Roombook\Services\Session\SessionInterface;
 use Roombook\Domain\User\UserRepositoryInterface;
 use Roombook\Http\Exception\HttpException;
 use Roombook\Http\Request;

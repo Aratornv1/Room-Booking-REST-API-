@@ -4,30 +4,24 @@ declare(strict_types=1);
 
 namespace Roombook\Http\Controller;
 
-use DateTimeZone;
-use LogicException;
-use Roombook\Application\CalendarDay;
-use Roombook\Application\ClockInterface;
-use Roombook\Application\Schedule\ScheduleReaderInterface;
+use Roombook\Http\AuthenticatedUser;
 use Roombook\Http\Request;
 use Roombook\Http\Response;
-use Roombook\Http\View\SchedulePage;
+use Roombook\Services\Rendering\Html\SchedulePageRenderer;
+use Roombook\Services\Schedule\TodayScheduleService;
 
 final readonly class ScheduleController
 {
     public function __construct(
-        private ScheduleReaderInterface $schedule,
-        private ClockInterface $clock,
-        private DateTimeZone $timeZone,
+        private TodayScheduleService $schedule,
+        private SchedulePageRenderer $renderer,
     ) {
     }
 
     public function today(Request $request): Response
     {
-        $user = $request->user ?? throw new LogicException('This route needs authentication.');
-        $date = $this->clock->now()->setTimezone($this->timeZone)->format('Y-m-d');
-        $rooms = $this->schedule->schedule(CalendarDay::range($date, $this->timeZone));
+        $user = AuthenticatedUser::of($request);
 
-        return Response::html(SchedulePage::render($date, $this->timeZone, $rooms, $user));
+        return Response::html($this->renderer->render($this->schedule->today(), $user));
     }
 }

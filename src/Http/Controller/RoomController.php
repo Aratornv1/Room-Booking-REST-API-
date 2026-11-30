@@ -4,58 +4,60 @@ declare(strict_types=1);
 
 namespace Roombook\Http\Controller;
 
-use LogicException;
-use Roombook\Application\Room\RoomService;
-use Roombook\Domain\Room\Room;
-use Roombook\Http\Input\RoomInput;
+use Roombook\Http\AuthenticatedUser;
 use Roombook\Http\Request;
 use Roombook\Http\Response;
+use Roombook\Services\Rendering\PageMetaPresenter;
+use Roombook\Services\Rendering\RoomPresenter;
+use Roombook\Services\Room\RoomListingService;
+use Roombook\Services\Room\RoomManagementService;
+use Roombook\Services\Validation\CreateRoomValidator;
+use Roombook\Services\Validation\RoomChangesValidator;
+use Roombook\Services\Validation\RoomQueryValidator;
 
 final readonly class RoomController
 {
-    public function __construct(private RoomService $rooms)
-    {
+    public function __construct(
+        private RoomListingService $listing,
+        private RoomManagementService $management,
+        private RoomQueryValidator $queryValidator,
+        private CreateRoomValidator $createValidator,
+        private RoomChangesValidator $changesValidator,
+        private RoomPresenter $presenter,
+        private PageMetaPresenter $meta,
+    ) {
     }
 
     public function list(Request $request): Response
     {
-        $user = $request->user ?? throw new LogicException('This route needs authentication.');
-        $query = RoomInput::query($request->query);
-        $page = $this->rooms->list($query, $user->role);
+        $user = AuthenticatedUser::of($request);
+        $query = $this->queryValidator->validate($request->query);
+        $page = $this->listing->list($query, $user->role);
 
         return Response::json([
-            'data' => array_map(self::present(...), $page->rooms),
-            'meta' => ['page' => $query->page, 'per_page' => $query->perPage, 'total' => $page->total],
+            'data' => array_map($this->presenter->present(...), $page->rooms),
+            'meta' => $this->meta->present($query->page, $query->perPage, $page->total),
         ]);
     }
 
     public function create(Request $request): Response
     {
-        $room = $this->rooms->create(RoomInput::create($request->json()));
+        $room = $this->management->create($this->createValidator->validate($request->json()));
 
-        return Response::json(['data' => self::present($room)], 201, ['Location' => '/api/rooms/' . $room->id]);
+        return Response::json(
+            ['data' => $this->presenter->present($room)],
+            201,
+            ['Location' => '/api/rooms/' . $room->id],
+        );
     }
 
     public function update(Request $request): Response
     {
-        $room = $this->rooms->update(
+        $room = $this->management->update(
             (int) $request->routeParameter('id'),
-            RoomInput::changes($request->json()),
+            $this->changesValidator->validate($request->json()),
         );
 
-        return Response::json(['data' => self::present($room)]);
-    }
-
-    /**
-     * @return array{id: int, name: string, capacity: int, is_active: bool}
-     */
-    private static function present(Room $room): array
-    {
-        return [
-            'id' => $room->id,
-            'name' => $room->name,
-            'capacity' => $room->capacity,
-            'is_active' => $room->isActive,
-        ];
+        return Response::json(['data' => $this->presenter->present($room)]);
     }
 }

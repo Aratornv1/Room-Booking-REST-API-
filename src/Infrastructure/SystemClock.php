@@ -6,7 +6,7 @@ namespace Roombook\Infrastructure;
 
 use DateTimeImmutable;
 use DateTimeZone;
-use Roombook\Application\ClockInterface;
+use Roombook\Services\ClockInterface;
 
 final class SystemClock implements ClockInterface
 {

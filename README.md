@@ -336,7 +336,7 @@ Without this file the integration tests are skipped. They run only when `APP_ENV
 
 ```
 public/      Single web entry point
-src/         Domain, Application, Infrastructure and Http layers
+src/         Domain, Services (logic, validation, rendering), Infrastructure and Http layers
 database/    SQL migrations, seed data and the query plan script
 bin/         Command-line scripts
 deploy/      Cron example

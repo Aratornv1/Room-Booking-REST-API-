@@ -7,9 +7,10 @@ use Roombook\Infrastructure\Config\DatabaseConfig;
 use Roombook\Infrastructure\Config\Env;
 use Roombook\Infrastructure\Database\Connection;
 use Roombook\Infrastructure\Database\ConnectionFactory;
-use Roombook\Infrastructure\Database\PdoBookingRepository;
+use Roombook\Infrastructure\Database\PdoBookingCompletion;
 use Roombook\Infrastructure\Logging\FileLogger;
 use Roombook\Infrastructure\SystemClock;
+use Roombook\Services\Booking\BookingCompletionService;
 
 require __DIR__ . '/../vendor/autoload.php';
 
@@ -22,10 +23,10 @@ $logger = null;
 try {
     $env = Env::load($root . '/.env');
     $logger = FileLogger::fromEnv($env, $root);
-    $bookings = new PdoBookingRepository(new Connection(
+    $bookings = new PdoBookingCompletion(new Connection(
         static fn (): PDO => ConnectionFactory::create(DatabaseConfig::fromEnv($env)),
     ));
-    $count = $bookings->completeFinished((new SystemClock())->now());
+    $count = (new BookingCompletionService($bookings, new SystemClock()))->completeFinished();
     $logger->info('Finished bookings completed', ['request_id' => $runId, 'count' => $count]);
     echo 'Completed bookings: ' . $count . PHP_EOL;
 } catch (Throwable $exception) {

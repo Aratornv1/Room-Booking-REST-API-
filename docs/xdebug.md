@@ -8,7 +8,7 @@ Install the extension, for example with `sudo apt install php-xdebug` on Ubuntu.
 
 1. In **Settings → PHP → Debug**, check that the Xdebug port is `9003`.
 2. Click **Start Listening for PHP Debug Connections** in the toolbar.
-3. Set a breakpoint, for example in `BookingService::create()`.
+3. Set a breakpoint, for example in `BookingCreationService::create()`.
 4. Start the server with debugging:
 
    ```bash
@@ -33,7 +33,7 @@ Useful places for breakpoints:
 |---|---|
 | `Router::dispatch()` | How the middleware chain is built and in which order it runs |
 | `NativeSession::resume()` | The session data and the lifetime check |
-| `BookingService::create()` | The order of locks, checks and inserts. Pause here and send a second request from a second server to see it wait |
+| `BookingCreationService::create()` | The order of locks, checks and inserts. Pause here and send a second request from a second server to see it wait |
 | `PdoTransactionManager::run()` | What happens after an error and when a retry runs |
 
 A paused request keeps its transaction and locks open. With a lock timeout of 5 seconds, another booking request for the same user or room gets `503` while the first is paused.

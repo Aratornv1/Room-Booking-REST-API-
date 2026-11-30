@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Roombook\Infrastructure\Logging;
 
+use Roombook\Services\Logging\LoggerInterface;
+
 /**
  * Appends JSON lines to a file. The directory gets mode 0750 and the file 0640 when created.
  * If the file cannot be written, the entry goes to the PHP error log, and the request continues.
