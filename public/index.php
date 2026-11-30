@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-use Roombook\ApplicationFactory;
+use Roombook\Factory\ApplicationFactory;
 use Roombook\Http\Request;
 use Roombook\Http\Response;
 use Roombook\Infrastructure\Config\Env;

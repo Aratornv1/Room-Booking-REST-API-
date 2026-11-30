@@ -49,8 +49,9 @@ final class ArchitectureTest extends TestCase
      */
     public static function layers(): iterable
     {
-        yield 'Domain' => ['Domain', ['Services', 'Http', 'Infrastructure']];
-        yield 'Services' => ['Services', ['Http', 'Infrastructure']];
-        yield 'Http' => ['Http', ['Infrastructure']];
+        yield 'Domain' => ['Domain', ['Services', 'Http', 'Infrastructure', 'Factory']];
+        yield 'Infrastructure' => ['Infrastructure', ['Factory']];
+        yield 'Services' => ['Services', ['Http', 'Infrastructure', 'Factory']];
+        yield 'Http' => ['Http', ['Infrastructure', 'Factory']];
     }
 }
