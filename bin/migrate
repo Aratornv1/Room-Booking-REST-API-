@@ -1,0 +1,52 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use Roombook\Infrastructure\Config\DatabaseConfig;
+use Roombook\Infrastructure\Config\Env;
+use Roombook\Infrastructure\Database\ConnectionFactory;
+use Roombook\Infrastructure\Database\Migrator;
+use Roombook\Infrastructure\Database\Seeder;
+
+require __DIR__ . '/../vendor/autoload.php';
+
+ini_set('zend.exception_ignore_args', '1');
+
+$arguments = is_array($_SERVER['argv'] ?? null) ? array_slice($_SERVER['argv'], 1) : [];
+
+if ($arguments !== [] && $arguments !== ['--seed']) {
+    fwrite(STDERR, "Usage: bin/migrate [--seed]\n");
+    exit(2);
+}
+
+$seed = $arguments === ['--seed'];
+$root = dirname(__DIR__);
+
+try {
+    $env = Env::load($root . '/.env');
+
+    // The seed users have a public password, so they must never reach production.
+    if ($seed && !in_array($env['APP_ENV'] ?? '', ['dev', 'test'], true)) {
+        throw new RuntimeException('Seed data can be loaded only when APP_ENV is "dev" or "test".');
+    }
+
+    $pdo = ConnectionFactory::create(DatabaseConfig::fromEnv($env));
+    $applied = (new Migrator($pdo, $root . '/database/migrations'))->migrate();
+
+    foreach ($applied as $version) {
+        echo 'Applied ' . $version . PHP_EOL;
+    }
+
+    if ($applied === []) {
+        echo 'The database is up to date.' . PHP_EOL;
+    }
+
+    if ($seed) {
+        (new Seeder($pdo, $root . '/database/seeds/dev.sql'))->seed();
+        echo 'Seed data loaded.' . PHP_EOL;
+    }
+} catch (Throwable $exception) {
+    fwrite(STDERR, 'Error: ' . $exception->getMessage() . PHP_EOL);
+    exit(1);
+}

@@ -41,9 +41,44 @@ composer install
 cp .env.example .env
 ```
 
-Then set the database values in `.env`. Never commit this file.
+Then set the database values in `.env`. Never commit this file. Real environment variables take precedence over the file.
 
-Database setup instructions will be added together with the migrations.
+## Database Setup
+
+Create a database user and two databases. The first command asks for a new password.
+
+```bash
+sudo -u postgres createuser --pwprompt roombook
+sudo -u postgres createdb --owner=roombook --encoding=UTF8 roombook
+sudo -u postgres createdb --owner=roombook --encoding=UTF8 roombook_test
+sudo -u postgres psql -c "REVOKE CONNECT, TEMPORARY ON DATABASE roombook, roombook_test FROM PUBLIC;"
+```
+
+Set `DB_PASSWORD` in `.env`, then apply the migrations:
+
+```bash
+bin/migrate          # apply missing migrations
+bin/migrate --seed   # also load development data
+```
+
+Both commands are safe to run again. The migrations enable the `btree_gist` extension.
+
+Seed data works only when `APP_ENV` is `dev` or `test`. It creates the users `admin@example.com` (admin), `alice@example.com` and `bob@example.com`, all with the password `roombook-dev-password`. Sample bookings are dated relative to the day of the first seeding. Never load this data in production.
+
+To change the schema, add a new file `database/migrations/NNNN_description.sql`. Do not edit applied files, and do not use `BEGIN` or `COMMIT` in them.
+
+## Database Schema
+
+| Table | Content |
+|---|---|
+| `users` | Accounts with a unique lowercase email, a password hash and a role |
+| `rooms` | Unique name, capacity from 1 to 500, active flag |
+| `bookings` | Room, owner, title, time in UTC, status and cancellation data |
+| `booking_attendees` | Email addresses invited to a booking; the owner counts as an attendee but is not stored here |
+| `login_throttles` | Counters for login rate limiting |
+| `schema_migrations` | Applied migration versions |
+
+An exclusion constraint rejects overlapping active bookings of one room. Check constraints limit the duration to 15 minutes to 4 hours and keep cancellation data consistent with the status.
 
 ## Running the Application
 
@@ -69,6 +104,14 @@ composer lint      # PSR-12 check
 composer analyse   # PHPStan
 composer check     # all of the above
 ```
+
+Integration tests need a separate database. They **delete all its data**. Create the file `.env.test`, which Git ignores:
+
+```bash
+(umask 077; sed -e 's/^APP_ENV=.*/APP_ENV=test/' -e 's/^DB_NAME=.*/DB_NAME=roombook_test/' .env > .env.test)
+```
+
+Without this file the integration tests are skipped. They run only when `APP_ENV` is `test` and the database name ends with `_test`. Real environment variables take precedence over the file, so do not export `DB_*` variables for another database in the same shell.
 
 ## Project Structure
 
