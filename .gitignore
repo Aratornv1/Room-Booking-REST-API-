@@ -1,0 +1,24 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Dependencies
+/vendor/
+
+# Runtime files
+/var/
+*.log
+
+# Tool caches and local overrides
+.phpunit.cache/
+.phpunit.result.cache
+.phpcs-cache
+phpunit.xml
+phpcs.xml
+phpstan.neon
+
+# IDE and OS
+.idea/
+.vscode/
+.DS_Store
