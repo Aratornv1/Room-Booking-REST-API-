@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Roombook;
+namespace Roombook\Factory;
 
 use DateTimeZone;
 use PDO;
@@ -30,7 +30,7 @@ use Roombook\Services\Rendering\Html\UnauthorizedPageRenderer;
 use SensitiveParameter;
 
 /**
- * Builds the application. This and ControllerFactory are the places where the layers are connected.
+ * Builds the application. The classes in this namespace are the places where the layers are connected.
  */
 final class ApplicationFactory
 {
@@ -45,7 +45,7 @@ final class ApplicationFactory
         );
         $users = new PdoUserRepository($connection);
         $session = new NativeSession(
-            ($env['SESSION_PATH'] ?? '') ?: dirname(__DIR__) . '/var/sessions',
+            ($env['SESSION_PATH'] ?? '') ?: dirname(__DIR__, 2) . '/var/sessions',
             $clock,
         );
         $timeZone = new DateTimeZone(($env['APP_TIMEZONE'] ?? '') ?: 'UTC');
@@ -59,7 +59,7 @@ final class ApplicationFactory
             (new HtmlUnauthorized(new UnauthorizedPageRenderer()))(...),
         );
 
-        $logger = FileLogger::fromEnv($env, dirname(__DIR__));
+        $logger = FileLogger::fromEnv($env, dirname(__DIR__, 2));
         $errorHandler = new ErrorHandler(new ExceptionMapper(), new UnhandledExceptionLogger($logger));
 
         return new Application(

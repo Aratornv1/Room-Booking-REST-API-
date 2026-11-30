@@ -18,12 +18,13 @@ src/Domain/          Entities, enums, value objects, domain exceptions, reposito
 src/Services/        Application logic: use cases, business rules, validation, rendering
 src/Infrastructure/  PDO repositories and readers, migrations runner, sessions, file logger, configuration
 src/Http/            Request, Response, Router, middleware, controllers, error handling
+src/Factory/         Builds the application and the controllers; connects the layers
 database/            migrations/, seeds/
 bin/                 migrate, complete-bookings
 tests/               Unit/, Integration/
 ```
 
-Dependencies point inward: `Http` and `Infrastructure` depend on `Services` and `Domain`, and `Services` depends on `Domain`. `Domain` depends on nothing else. `Http` does not use `Infrastructure`. A unit test checks these rules; only `ApplicationFactory` and `ControllerFactory` connect all layers. Services receive dependencies through the constructor and depend on interfaces such as `BookingRepositoryInterface`, `RoomRepositoryInterface` and `ClockInterface`. Objects are wired by hand: `ControllerFactory` builds the controllers with their services, and `ApplicationFactory` builds the rest of the application. The routes are in `Http/ApiRoutes`.
+Dependencies point inward: `Http` and `Infrastructure` depend on `Services` and `Domain`, and `Services` depends on `Domain`. `Domain` depends on nothing else. `Http` does not use `Infrastructure`. A unit test checks these rules; only the classes in `Factory` connect all layers, and no layer depends on them. Services receive dependencies through the constructor and depend on interfaces such as `BookingRepositoryInterface`, `RoomRepositoryInterface` and `ClockInterface`. Objects are wired by hand: each class in `Factory/Controller` builds one controller with its services, `ControllerFactory` collects the controllers into a `ControllerSet`, and `ApplicationFactory` builds the rest of the application. The routes are in `Http/ApiRoutes`.
 
 ### Services and responsibilities
 
