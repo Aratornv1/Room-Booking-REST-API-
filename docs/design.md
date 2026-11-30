@@ -1,0 +1,529 @@
+# roombook: Design Document
+
+Status: **draft**. This document is written before the code. Decisions that the task leaves open are listed in [section 10](#10-decisions-to-confirm).
+
+## 1. Overview
+
+roombook is a REST API for booking meeting rooms, written in plain PHP without frameworks or an ORM. The central guarantee is that active bookings of one room never overlap and that a user never has more than 3 future active bookings, including under simultaneous requests.
+
+**Stack:** PHP 8.3+, PostgreSQL 15+ through PDO, native PHP sessions, Composer with PSR-4. Development tools: PHPUnit, PHPStan, PHP_CodeSniffer.
+
+PostgreSQL is chosen over MySQL because it has exclusion constraints, which let the database itself reject overlapping bookings.
+
+## 2. Architecture
+
+```
+public/index.php     Single web entry point
+src/Domain/          Entities, enums, value objects, domain exceptions, repository interfaces
+src/Application/     Use-case services, readonly DTOs, interfaces (Clock, TransactionManager)
+src/Infrastructure/  PDO repositories, migrations runner, sessions, logger, configuration
+src/Http/            Request, Response, Router, middleware, controllers, error handler
+database/            migrations/, seeds/
+bin/                 migrate, complete-bookings
+tests/               Unit/, Integration/
+```
+
+Dependencies point inward: `Http` and `Infrastructure` depend on `Application` and `Domain`. `Domain` depends on nothing else. Services receive dependencies through the constructor and depend on interfaces such as `BookingRepositoryInterface`, `RoomRepositoryInterface` and `ClockInterface`. Objects are wired by hand in one bootstrap file.
+
+### Main domain types
+
+| Type | Kind | Notes |
+|---|---|---|
+| `Role` | enum | `user`, `admin` |
+| `BookingStatus` | enum | `active`, `cancelled`, `completed` |
+| `TimeSlot` | readonly value object | A valid booking interval |
+| `TimeRange` | readonly value object | Any interval with `end > start`; used for free slots, the schedule day and the statistics period |
+| `BookingPolicy` | domain service | Rules that need context: start in the future, capacity, booking limit |
+
+`TimeSlot` rejects construction unless all of these hold:
+
+- `end` is after `start`;
+- the duration is from 15 minutes to 4 hours inclusive;
+- both values have whole-minute precision.
+
+It stores both values in UTC and treats the interval as half-open, `[start, end)`.
+
+"Must start in the future" is **not** a `TimeSlot` invariant. It depends on the current time, and past bookings must still load from the database. `BookingPolicy` checks it with an injected clock.
+
+`TimeRange` is separate because a free interval may be longer than 4 hours.
+
+Domain exceptions extend one base `DomainException` class of the project, for example `BookingOverlapException`, `BookingLimitReachedException`, `RoomCapacityExceededException`, `RoomDisabledException` and `BookingNotCancellableException`. Only the HTTP error handler maps them to status codes.
+
+## 3. Database Schema
+
+### 3.1 Tables
+
+```sql
+CREATE EXTENSION IF NOT EXISTS btree_gist;
+
+CREATE TABLE users (
+    id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name          VARCHAR(100) NOT NULL,
+    email         VARCHAR(254) NOT NULL UNIQUE CHECK (email = lower(email)),
+    password_hash VARCHAR(255) NOT NULL,
+    role          VARCHAR(10)  NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin')),
+    created_at    TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+
+CREATE TABLE rooms (
+    id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name       VARCHAR(100) NOT NULL UNIQUE,
+    capacity   INTEGER      NOT NULL CHECK (capacity BETWEEN 1 AND 500),
+    is_active  BOOLEAN      NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+
+CREATE TABLE bookings (
+    id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    room_id      BIGINT       NOT NULL REFERENCES rooms (id) ON DELETE RESTRICT,
+    user_id      BIGINT       NOT NULL REFERENCES users (id) ON DELETE RESTRICT,
+    title        VARCHAR(200) NOT NULL,
+    starts_at    TIMESTAMPTZ  NOT NULL,
+    ends_at      TIMESTAMPTZ  NOT NULL,
+    status       VARCHAR(10)  NOT NULL DEFAULT 'active'
+                 CHECK (status IN ('active', 'cancelled', 'completed')),
+    created_at   TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    cancelled_at TIMESTAMPTZ,
+    cancelled_by BIGINT       REFERENCES users (id) ON DELETE RESTRICT,
+
+    CONSTRAINT bookings_duration CHECK (
+        ends_at - starts_at BETWEEN INTERVAL '15 minutes' AND INTERVAL '4 hours'
+    ),
+    CONSTRAINT bookings_cancellation CHECK (
+        (status = 'cancelled') = (cancelled_at IS NOT NULL)
+        AND (status = 'cancelled') = (cancelled_by IS NOT NULL)
+    ),
+    CONSTRAINT bookings_no_overlap EXCLUDE USING gist (
+        room_id WITH =,
+        tstzrange(starts_at, ends_at, '[)') WITH &&
+    ) WHERE (status = 'active')
+);
+
+CREATE TABLE booking_attendees (
+    booking_id BIGINT       NOT NULL REFERENCES bookings (id) ON DELETE CASCADE,
+    email      VARCHAR(254) NOT NULL CHECK (email = lower(email)),
+    PRIMARY KEY (booking_id, email)
+);
+
+CREATE TABLE login_throttles (
+    key_hash          CHAR(64)    PRIMARY KEY,
+    attempts          INTEGER     NOT NULL CHECK (attempts > 0),
+    window_started_at TIMESTAMPTZ NOT NULL
+);
+```
+
+The migration runner also owns `schema_migrations (version VARCHAR(255) PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL)`.
+
+### 3.2 Indexes
+
+| Index | Supports |
+|---|---|
+| `bookings_no_overlap` (GiST, created by the constraint) | Overlap protection; room availability when the query uses the same range expression and `status = 'active'` |
+| `bookings (user_id, starts_at)` | Own bookings list; future booking count |
+| `bookings (starts_at)` | Admin list; today's schedule; statistics |
+| `bookings (ends_at) WHERE status = 'active'` | `bin/complete-bookings` |
+
+Primary keys and unique constraints create their own indexes. Main queries are checked with `EXPLAIN (ANALYZE, BUFFERS)` on seed data. On very small tables PostgreSQL may correctly prefer a sequential scan.
+
+### 3.3 Normalization and attendees
+
+The schema is in third normal form. The attendee count and booked hours are calculated, not stored.
+
+**The booking owner counts as an attendee.** The owner occupies a seat. The owner is stored only in `bookings.user_id`. `booking_attendees` holds the other people, identified by email, so guests without an account can be invited. Therefore:
+
+```
+1 + number of rows in booking_attendees <= rooms.capacity
+```
+
+The owner's email and duplicate emails are rejected in the attendee list. Being an attendee does not grant permission to read or cancel the booking.
+
+This capacity rule spans two tables, so the application enforces it while holding a lock on the room row (section 5).
+
+### 3.4 Migrations
+
+Files are named `database/migrations/NNNN_description.sql`. `bin/migrate` takes a PostgreSQL advisory lock, applies missing versions in order, and runs each file together with its `schema_migrations` record in one transaction. Applied files are never edited. Seed data is loaded by `bin/migrate --seed` and is meant for development only.
+
+## 4. API Contract
+
+### 4.1 Conventions
+
+- Request and response bodies are JSON (`application/json; charset=utf-8`). `GET /schedule` is the only HTML page.
+- Requests with a body must send `Content-Type: application/json`. The body limit is 64 KB.
+- Every response has an `X-Request-ID` header. Session-dependent responses send `Cache-Control: no-store`.
+- Successful responses put the result in `data`. Lists also have `meta`: `{"page": 1, "per_page": 20, "total": 42}`.
+- Pagination uses `page` (default 1) and `per_page` (default 20, maximum 100).
+- Unknown body fields are rejected with `422`. This includes protected fields such as `role`, `user_id` and `status`. Each endpoint also maps only its allowed fields into a DTO.
+- Date-times use RFC 3339 with `Z` or an explicit offset, with zero seconds and no fraction: `2026-12-01T10:00:00+02:00`. Responses use UTC with `Z`. Impossible dates such as 30 February are rejected, not rolled over. In query strings, `+` must be sent as `%2B`.
+
+Errors always have this format:
+
+```json
+{"error": {"code": "booking_overlap", "message": "The room is already booked for this time.", "details": {}}}
+```
+
+`details` is always a JSON object, including when it is empty. For validation errors it maps field names to messages.
+
+### 4.2 CSRF token
+
+The API uses the synchronizer token pattern.
+
+1. A client calls `GET /api/csrf-token`. This starts a session, also for a guest, and returns `{"data": {"csrf_token": "..."}}`.
+2. The client sends the token in the `X-CSRF-Token` header with every `POST`, `PATCH` and `DELETE` request, **including register and login**. This prevents login CSRF.
+3. A successful login regenerates the session ID, creates a new token and returns it in the response. The old token stops working.
+4. Logout destroys the session. A client that needs to continue calls `GET /api/csrf-token` again.
+
+The token is 32 random bytes from `random_bytes()`, encoded as hex and compared with `hash_equals()`.
+
+### 4.3 Request processing order
+
+When a request has several problems, the first failing check decides the response:
+
+1. Route (`404`) and method (`405` with an `Allow` header)
+2. Authentication (`401`)
+3. CSRF token (`403`)
+4. Role (`403`)
+5. Body size (`413`), content type (`415`), JSON syntax (`400`)
+6. Field validation (`422`)
+7. Resource lookup and ownership (`404`)
+8. Business rules (`409` or `422`)
+
+The body must be a JSON object.
+
+### 4.4 Error codes
+
+| Status | Code | Meaning |
+|---|---|---|
+| 400 | `invalid_json` | Malformed JSON or not an object |
+| 401 | `unauthenticated` | No valid session |
+| 401 | `invalid_credentials` | Wrong email or password (same message for both) |
+| 403 | `csrf_token_invalid` | CSRF token missing or wrong |
+| 403 | `forbidden` | The role does not allow this action |
+| 404 | `route_not_found` | Unknown route |
+| 404 | `room_not_found`, `booking_not_found` | Missing resource |
+| 405 | `method_not_allowed` | Known route, wrong method |
+| 409 | `booking_overlap` | The time is taken |
+| 409 | `booking_limit_reached` | The user already has 3 future active bookings |
+| 409 | `room_disabled` | The room does not accept bookings |
+| 409 | `booking_not_cancellable` | Already cancelled, completed or started |
+| 409 | `email_taken`, `room_name_taken` | Unique value already used |
+| 413 | `payload_too_large` | Body over the limit |
+| 415 | `unsupported_media_type` | Wrong or missing `Content-Type` |
+| 422 | `validation_failed` | Invalid, missing or unknown fields or parameters |
+| 422 | `room_capacity_exceeded` | Too many attendees |
+| 429 | `too_many_login_attempts` | Rate limit; includes `Retry-After` |
+| 500 | `internal_error` | Unexpected error; no internal details |
+| 503 | `temporarily_unavailable` | Lock timeout or repeated transaction conflict; includes `Retry-After` |
+
+**Ownership:** when a user requests another user's booking, the API returns `404 booking_not_found`, so it does not reveal that the booking exists. `403` is used for admin-only endpoints.
+
+### 4.5 Endpoints
+
+Any endpoint can also return `500`. The common routing, body and CSRF errors from section 4.3 apply where relevant and are not repeated in every row.
+
+| Method and path | Access | Success | Specific errors |
+|---|---|---|---|
+| `GET /api/csrf-token` | anyone | 200 | none |
+| `POST /api/register` | guest | 201 | 409 `email_taken`, 422 |
+| `POST /api/login` | guest | 200 | 401 `invalid_credentials`, 422, 429 |
+| `POST /api/logout` | authenticated | 204 | 401 |
+| `GET /api/rooms` | authenticated | 200 | 401, 422 |
+| `POST /api/rooms` | admin | 201 + `Location` | 401, 403, 409 `room_name_taken`, 422 |
+| `PATCH /api/rooms/{id}` | admin | 200 | 401, 403, 404, 409 `room_name_taken`, 422 |
+| `GET /api/rooms/{id}/availability?date=` | authenticated | 200 | 401, 404, 422 |
+| `POST /api/bookings` | authenticated | 201 + `Location` | 401, 404 `room_not_found`, 409 `booking_overlap` / `booking_limit_reached` / `room_disabled`, 422, 503 |
+| `GET /api/bookings` | authenticated | 200 | 401, 422 |
+| `GET /api/bookings/{id}` | owner or admin | 200 | 401, 404 |
+| `DELETE /api/bookings/{id}` | owner or admin | 204 | 401, 404, 409 `booking_not_cancellable` |
+| `GET /api/stats/rooms?from=&to=` | admin | 200 | 401, 403, 422 |
+| `GET /schedule` (HTML) | authenticated | 200 | 401 (HTML page) |
+
+`GET /api/csrf-token` and `GET /schedule` are additions to the endpoint list in the task. "Guest" endpoints do not require authentication. A successful login replaces any current session identity.
+
+### 4.6 Request and response details
+
+#### Register and login
+
+```json
+POST /api/register
+{"name": "Alice", "email": "alice@example.com", "password": "correct horse battery"}
+
+201
+{"data": {"id": 5, "name": "Alice", "email": "alice@example.com", "role": "user"}}
+```
+
+Name: 1 to 100 characters after trimming. Email: valid, at most 254 characters, stored in lowercase. Password: at least 10 characters and at most 72 bytes, because bcrypt ignores bytes after the 72nd. Registration does not log the user in.
+
+```json
+POST /api/login
+{"email": "alice@example.com", "password": "correct horse battery"}
+
+200
+{"data": {"user": {"id": 5, "name": "Alice", "role": "user"}, "csrf_token": "..."}}
+```
+
+#### Rooms
+
+`GET /api/rooms?min_capacity=6&page=1&per_page=20` returns rooms ordered by name, then ID. Users see only active rooms. Admins see all rooms.
+
+```json
+{"data": [{"id": 1, "name": "Blue", "capacity": 8, "is_active": true}],
+ "meta": {"page": 1, "per_page": 20, "total": 1}}
+```
+
+`POST /api/rooms` takes `name` (1 to 100 characters) and `capacity` (integer, 1 to 500) and returns `201` with the room.
+
+`PATCH /api/rooms/{id}` takes at least one of `name`, `capacity` and `is_active`, and returns `200` with the room. Disabling a room or reducing its capacity does **not** change existing bookings. It affects new bookings only. Rooms are never deleted.
+
+#### Availability
+
+`GET /api/rooms/{id}/availability?date=2026-12-01`
+
+```json
+{"data": {"room_id": 1, "date": "2026-12-01", "timezone": "UTC", "is_active": true,
+          "free_slots": [{"starts_at": "2026-12-01T00:00:00Z", "ends_at": "2026-12-01T10:00:00Z"},
+                         {"starts_at": "2026-12-01T11:00:00Z", "ends_at": "2026-12-02T00:00:00Z"}]}}
+```
+
+- `date` means a calendar day in `APP_TIMEZONE` (default `UTC`). The day runs from local midnight to the next local midnight, so it may last 23 or 25 hours when clocks change.
+- Rooms are available around the clock. There are no working hours.
+- The past is removed from the result. For the current day, the first free slot starts no earlier than now, rounded up to the next minute.
+- Gaps shorter than 15 minutes are omitted.
+- A disabled room has an empty `free_slots` list.
+- A free slot may be longer than 4 hours. A single booking still may not.
+
+The result is informational. Only `POST /api/bookings` reserves time.
+
+#### Bookings
+
+```json
+POST /api/bookings
+{"room_id": 1, "title": "Sprint planning",
+ "starts_at": "2026-12-01T12:00:00+02:00", "ends_at": "2026-12-01T13:00:00+02:00",
+ "attendees": ["bob@example.com", "carol@example.com"]}
+
+201
+{"data": {"id": 17, "title": "Sprint planning", "status": "active",
+          "starts_at": "2026-12-01T10:00:00Z", "ends_at": "2026-12-01T11:00:00Z",
+          "room": {"id": 1, "name": "Blue"}, "owner_id": 5,
+          "attendees": ["bob@example.com", "carol@example.com"]}}
+```
+
+The owner is always the authenticated user. Title: 1 to 200 characters. `attendees` is required, may be empty, and has at most 499 items. Invalid duration or a start time that is not in the future returns `422 validation_failed`.
+
+`GET /api/bookings` is paginated, ordered by `starts_at` descending, then ID. It includes all statuses and accepts an optional `status` filter. Users get their own bookings and admins get all bookings. The query first selects one page of booking IDs and then joins rooms and attendees. Applying `LIMIT` directly to the joined rows would count attendees instead of bookings.
+
+`DELETE /api/bookings/{id}` is a soft cancel: it sets `status`, `cancelled_at` and `cancelled_by`. A booking can be cancelled only while it is `active` and has not started. This applies to admins too. The operation is one conditional update, so two simultaneous cancellations cannot both succeed:
+
+```sql
+UPDATE bookings
+SET status = 'cancelled', cancelled_at = :cancelled_at, cancelled_by = :cancelled_by
+WHERE id = :id AND status = 'active' AND starts_at > :now;
+```
+
+The service first loads the booking and checks ownership. If the update then changes no row, the result is `409 booking_not_cancellable`.
+
+#### Statistics
+
+`GET /api/stats/rooms?from=2026-12-01T00:00:00Z&to=2027-01-01T00:00:00Z`
+
+Both parameters are required, `to` must be after `from`, and the period is at most 366 days. The query counts `active` and `completed` bookings that overlap `[from, to)`. Cancelled bookings are excluded. Booked hours are clipped to the period. Future active bookings inside the period are included.
+
+```json
+{"data": [{"room_id": 1, "room_name": "Blue", "bookings_count": 12, "booked_hours": 18.5}]}
+```
+
+```sql
+WITH period AS (
+    SELECT CAST(:period_from AS timestamptz) AS period_start,
+           CAST(:period_to   AS timestamptz) AS period_end
+)
+SELECT r.id, r.name,
+       COUNT(b.id) AS bookings_count,
+       COALESCE(SUM(EXTRACT(EPOCH FROM
+           LEAST(b.ends_at, p.period_end) - GREATEST(b.starts_at, p.period_start)
+       )) FILTER (WHERE b.id IS NOT NULL), 0) / 3600 AS booked_hours
+FROM rooms r
+CROSS JOIN period p
+LEFT JOIN bookings b
+       ON b.room_id = r.id
+      AND b.status IN ('active', 'completed')
+      AND b.starts_at < p.period_end
+      AND b.ends_at > p.period_start
+GROUP BY r.id, r.name
+ORDER BY r.name, r.id;
+```
+
+The `FILTER` clause is required. `LEAST` and `GREATEST` ignore `NULL`, so without it a room with no bookings would be reported as booked for the whole period.
+
+#### Schedule page
+
+`GET /schedule` is server-rendered HTML that shows today's non-cancelled bookings, grouped by active rooms and rooms that have bookings today. "Today" uses `APP_TIMEZONE`. Every authenticated user sees the room name and booked time. Titles and owner names are shown only to the owner and admins, which keeps the rule that users cannot read other users' bookings. All output is escaped with `htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')`.
+
+## 5. Concurrency Solution
+
+### 5.1 The problem
+
+With "check, then insert", two requests can both run the check before either one inserts. Both see a free slot, and both insert. The same race lets a user go over the booking limit.
+
+There are two separate invariants, and each needs its own protection.
+
+### 5.2 No overlap: exclusion constraint
+
+`bookings_no_overlap` forbids two rows with the same `room_id` and overlapping ranges when both are `active`.
+
+- The database enforces it for every writer, whatever the application code does.
+- If two transactions insert conflicting rows, the second waits for the first. If the first commits, the second fails with SQLSTATE `23P01`. If the first rolls back, the second continues.
+- Half-open ranges `[)` allow 10:00-11:00 and 11:00-12:00.
+- Cancelled bookings are outside the `WHERE` condition, so cancelling frees the slot.
+
+The repository converts a `23P01` error from this constraint into `BookingOverlapException`, which becomes `409 booking_overlap`. There is no separate overlap `SELECT` before the insert.
+
+### 5.3 Booking limit: lock the user row
+
+The exclusion constraint cannot count rows. All booking creations by one user are therefore serialized on that user's row.
+
+```
+BEGIN ISOLATION LEVEL READ COMMITTED;
+SET LOCAL lock_timeout = '5s';
+
+1. SELECT id, email FROM users WHERE id = :user_id FOR NO KEY UPDATE;
+2. SELECT capacity, is_active FROM rooms WHERE id = :room_id FOR SHARE;
+3. now = clock.now()          -- read after any lock wait
+4. Check: slot starts after now; room is active; 1 + attendees <= capacity
+5. SELECT COUNT(*) FROM bookings
+   WHERE user_id = :user_id AND status = 'active' AND starts_at > :now;
+   If the count is 3 or more, fail with booking_limit_reached.
+6. INSERT INTO bookings ...;  -- the exclusion constraint checks overlap
+7. INSERT INTO booking_attendees ...;
+
+COMMIT;
+```
+
+Any failure rolls back the whole transaction.
+
+- **Why this works:** a second request of the same user waits at step 1 until the first transaction ends. In `READ COMMITTED`, every statement gets a new snapshot, so the count in step 5 includes the booking that the first transaction committed.
+- **Why not `REPEATABLE READ` here:** the snapshot is fixed by the first query and stays for the whole transaction. After waiting for the lock, the count could still use old data. Changing the isolation level requires revisiting this design.
+- **Why `FOR NO KEY UPDATE`:** it blocks other holders of the same lock but not the `FOR KEY SHARE` locks that foreign key checks take.
+- **Why lock the room with `FOR SHARE`:** bookings for different times do not block each other here, but an admin `PATCH` of the room must wait. So capacity and `is_active` cannot change between the check and the commit.
+- **Lock order:** user first, then room. A room update locks only the room.
+
+A "future active booking" is one with `status = 'active'` and `starts_at > now`. A meeting in progress does not count. The limit applies to admins too.
+
+**Rule for new code:** every operation that can increase a user's number of future active bookings must take the same user lock. Today only booking creation can do that.
+
+### 5.4 Deadlocks and timeouts
+
+Simultaneous conflicting inserts under an exclusion constraint can produce a deadlock (`40P01`) instead of `23P01`. PostgreSQL aborts one transaction. The application retries the **whole** transaction, at most 3 attempts in total, for `40P01` and `40001`. On retry the loser normally gets `booking_overlap`. If all attempts fail, or the lock wait times out (`55P03`), the response is `503 temporarily_unavailable`.
+
+### 5.5 Alternatives considered
+
+| Alternative | Reason not chosen |
+|---|---|
+| Check with `SELECT`, then `INSERT` | Has a race |
+| `SERIALIZABLE` isolation | Correct if all related transactions use it and retry, but protection is less visible and failures are more frequent under load |
+| Lock the room row with `FOR UPDATE` and check overlap in PHP | Serializes all bookings of a room and protects only code paths that remember the lock |
+| Advisory locks | Work, but are only a convention between code paths |
+| One row per time slot with a unique key | Forces a fixed time grid and many rows per booking |
+
+### 5.6 Verification
+
+- Run two real HTTP requests in parallel with `curl_multi` against a server that has several workers (PHP-FPM, or the built-in server with `PHP_CLI_SERVER_WORKERS=4`). The built-in server handles one request at a time by default, which would make the test pass without testing anything.
+- **Use two different sessions**, also for two requests of the same user. PHP's file session handler locks the session, so requests that share a session run one after another.
+- To force the race, a separate test connection locks the room row with `FOR UPDATE`, the test sends both requests, waits until `pg_stat_activity` shows both as waiting for a lock, and releases the lock. For the limit test, the requests use different time slots, and the test connection locks the user row instead; one request then waits on that row and the other waits behind it.
+- Overlap test: exactly one `201`, one `409 booking_overlap`, and one row.
+- Limit test: a user with 2 future bookings sends two requests; exactly one `201`, one `409 booking_limit_reached`, and 3 rows.
+- Repeat each test many times in CI.
+
+## 6. Security
+
+| Measure | Design | Why |
+|---|---|---|
+| SQL injection | Native prepared statements (`PDO::ATTR_EMULATE_PREPARES = false`) for every value; sort columns are fixed in code | Input never becomes SQL |
+| Passwords | `password_hash()` with `PASSWORD_DEFAULT`, `password_verify()`, rehash when needed | A database leak does not expose plain passwords |
+| Login timing | Verify against a dummy hash when the email is unknown | Reduces account discovery by timing |
+| Session cookie | `HttpOnly`, `Secure`, `SameSite=Lax`, path `/`; strict mode and cookies only | Limits theft and cross-site use |
+| Session fixation | `session_regenerate_id(true)` after login | A known old ID becomes useless |
+| Session lifetime | 30 minutes idle, 8 hours maximum, checked by the application | Limits the use of a stolen session |
+| CSRF | Section 4.2 | Other sites cannot change data for the user |
+| Authorization | Checked on the server for every action; the user and role are loaded from the database on each request | Client data is never trusted |
+| Mass assignment | Allowed-field list and readonly DTOs | `role`, `user_id` and `status` cannot be set |
+| XSS | Escape all HTML output; `Content-Security-Policy: default-src 'self'` | Stored text cannot run as script |
+| Headers | `X-Content-Type-Options: nosniff` | Prevents content type guessing |
+| Secrets | Environment variables; `.env.example` is committed, `.env` is not | Secrets stay out of Git |
+| Errors | Generic message to the client; details only in logs | No internal information leaks |
+
+`PDO::ATTR_ERRMODE` is `PDO::ERRMODE_EXCEPTION`. With native prepared statements, each named placeholder is used once per query.
+
+Registration returns `409 email_taken`, which reveals that an account exists. Hiding this needs email verification, which is out of scope.
+
+For local development, HTTPS is recommended. Clients differ in whether they send `Secure` cookies over `http://localhost`.
+
+### 6.1 Login rate limiting
+
+There are two fixed 15-minute windows: 5 attempts per pair of email and IP address, and 20 attempts per IP address. `key_hash` is a SHA-256 hash of the key type and its values. The IP address comes from `REMOTE_ADDR`; forwarding headers are not trusted.
+
+Each attempt is counted **before** the password check, with one atomic statement, so parallel requests cannot pass the limit:
+
+```sql
+INSERT INTO login_throttles AS t (key_hash, attempts, window_started_at)
+VALUES (:key_hash, 1, :now_insert)
+ON CONFLICT (key_hash) DO UPDATE SET
+    attempts = CASE WHEN t.window_started_at <= :cutoff_attempts
+                    THEN 1 ELSE t.attempts + 1 END,
+    window_started_at = CASE WHEN t.window_started_at <= :cutoff_window
+                             THEN :now_reset ELSE t.window_started_at END
+RETURNING attempts, window_started_at;
+```
+
+A returned count above the limit gives `429` with `Retry-After`. A successful login deletes the email-and-IP counter but not the IP counter. The counter update is committed independently of the rest of the login.
+
+This design limits guessing from one address. It does not stop an attack on one account from many addresses.
+
+## 7. Logging and Errors
+
+- The application creates a request ID for each request, returns it in `X-Request-ID` and adds it to every log entry. IDs sent by clients are not used.
+- Logs are JSON lines in `var/log/` with time, level, request ID, method, path, status, duration and user ID.
+- Request bodies, headers and cookies are not logged. Passwords, CSRF tokens and session IDs never appear in logs. Exception traces are logged without argument values (`zend.exception_ignore_args=On`).
+- One error handler converts exceptions into the error format. Unknown exceptions are logged and returned as `500 internal_error`. `display_errors` is off.
+- The log directory is writable only by the application user and group (`0750`, files `0640`). The web server and cron must use compatible users or a shared group; with a shared group that needs write access, use `0770` and files `0660`.
+
+## 8. Command-Line Scripts and Configuration
+
+`bin/complete-bookings` is safe to run repeatedly:
+
+```sql
+UPDATE bookings SET status = 'completed' WHERE status = 'active' AND ends_at <= :now;
+```
+
+Cron runs it every 5 minutes. A finished booking can therefore stay `active` for a short time. This does not affect the limit or new bookings, because both consider only future times.
+
+Environment variables: `APP_ENV`, `APP_TIMEZONE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `LOG_PATH`. Integration tests use a separate database and must refuse to run unless `APP_ENV=test` and the database name ends with `_test`.
+
+## 9. Testing Strategy
+
+| Level | Scope |
+|---|---|
+| Unit (no database) | `TimeSlot` boundaries (14, 15, 240 and 241 minutes), time zones, `BookingPolicy` with a fake clock (start equal to now, capacity equal to and above the limit), availability gaps |
+| Integration (test database) | All endpoints, status codes, error format, permissions, CSRF, protected fields, rate limit, adjacent bookings, rebooking after cancellation, statistics for an empty room and for partial overlap |
+| Concurrency | Section 5.6 |
+
+CI runs PHP_CodeSniffer (PSR-12), PHPStan and PHPUnit with a PostgreSQL service.
+
+## 10. Decisions to Confirm
+
+| # | Question | Proposed decision |
+|---|---|---|
+| 1 | Database | PostgreSQL |
+| 2 | Does the owner count as an attendee? | Yes |
+| 3 | Who can be an attendee? | Any email address; no account needed |
+| 4 | How is the CSRF token received? | Extra endpoint `GET /api/csrf-token`; new token in the login response |
+| 5 | Response for another user's booking | `404`, not `403` |
+| 6 | When can a booking be cancelled? | Only before it starts, also for admins |
+| 7 | Does a meeting in progress count toward the limit? | No |
+| 8 | Does the limit apply to admins? | Yes |
+| 9 | Time zone for `date` and "today" | `APP_TIMEZONE`, default `UTC` |
+| 10 | Room working hours | None |
+| 11 | Disabling a room or reducing capacity | Existing bookings stay unchanged |
+| 12 | What do users see on the schedule page? | All booked times; titles and owners only for their own bookings |
+| 13 | How does a person log in to view `/schedule` in a browser? | Open question: the task requires no HTML login form. Without one, login goes through the API from the same browser. A small login page would be an addition to the scope. |
