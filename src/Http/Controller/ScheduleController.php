@@ -13,15 +13,15 @@ use Roombook\Services\Schedule\TodayScheduleService;
 final readonly class ScheduleController
 {
     public function __construct(
-        private TodayScheduleService $schedule,
+        private TodayScheduleService $todaySchedule,
         private SchedulePageRenderer $renderer,
     ) {
     }
 
     public function today(Request $request): Response
     {
-        $user = AuthenticatedUser::of($request);
+        $user = AuthenticatedUser::fromRequest($request);
 
-        return Response::html($this->renderer->render($this->schedule->today(), $user));
+        return Response::html($this->renderer->render($this->todaySchedule->buildTodaySchedule(), $user));
     }
 }

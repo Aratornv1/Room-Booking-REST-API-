@@ -18,24 +18,24 @@ use Roombook\Services\Validation\CreateBookingValidator;
 final readonly class BookingController
 {
     public function __construct(
-        private BookingCreationService $creation,
-        private BookingReadService $reader,
-        private BookingCancellationService $cancellation,
-        private CreateBookingValidator $createValidator,
-        private BookingQueryValidator $queryValidator,
-        private BookingPresenter $presenter,
-        private PageMetaPresenter $meta,
+        private BookingCreationService $bookingCreation,
+        private BookingReadService $bookingReader,
+        private BookingCancellationService $bookingCancellation,
+        private CreateBookingValidator $createBookingValidator,
+        private BookingQueryValidator $bookingQueryValidator,
+        private BookingPresenter $bookingPresenter,
+        private PageMetaPresenter $pageMetaPresenter,
     ) {
     }
 
     public function create(Request $request): Response
     {
-        $user = AuthenticatedUser::of($request);
-        $data = $this->createValidator->validate($request->json(), $user->email);
-        $booking = $this->creation->create($user->id, $data);
+        $user = AuthenticatedUser::fromRequest($request);
+        $data = $this->createBookingValidator->validate($request->json(), $user->email);
+        $booking = $this->bookingCreation->create($user->id, $data);
 
         return Response::json(
-            ['data' => $this->presenter->present($booking)],
+            ['data' => $this->bookingPresenter->present($booking)],
             201,
             ['Location' => '/api/bookings/' . $booking->id],
         );
@@ -43,26 +43,32 @@ final readonly class BookingController
 
     public function list(Request $request): Response
     {
-        $query = $this->queryValidator->validate($request->query);
-        $page = $this->reader->list(AuthenticatedUser::of($request), $query);
+        $query = $this->bookingQueryValidator->validate($request->query);
+        $page = $this->bookingReader->listBookings(AuthenticatedUser::fromRequest($request), $query);
 
         return Response::json([
-            'data' => array_map($this->presenter->present(...), $page->bookings),
-            'meta' => $this->meta->present($query->page, $query->perPage, $page->total),
+            'data' => array_map($this->bookingPresenter->present(...), $page->bookings),
+            'meta' => $this->pageMetaPresenter->present($query->page, $query->perPage, $page->total),
         ]);
     }
 
     public function show(Request $request): Response
     {
-        $booking = $this->reader->get(AuthenticatedUser::of($request), (int) $request->routeParameter('id'));
+        $user = AuthenticatedUser::fromRequest($request);
+        $booking = $this->bookingReader->getBooking($user, self::bookingId($request));
 
-        return Response::json(['data' => $this->presenter->present($booking)]);
+        return Response::json(['data' => $this->bookingPresenter->present($booking)]);
     }
 
     public function cancel(Request $request): Response
     {
-        $this->cancellation->cancel(AuthenticatedUser::of($request), (int) $request->routeParameter('id'));
+        $this->bookingCancellation->cancel(AuthenticatedUser::fromRequest($request), self::bookingId($request));
 
         return Response::noContent();
+    }
+
+    private static function bookingId(Request $request): int
+    {
+        return (int) $request->routeParameter('id');
     }
 }

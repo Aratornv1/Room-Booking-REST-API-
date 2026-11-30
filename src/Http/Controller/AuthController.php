@@ -21,7 +21,7 @@ final readonly class AuthController
         private SessionInterface $session,
         private RegisterValidator $registerValidator,
         private LoginValidator $loginValidator,
-        private UserPresenter $presenter,
+        private UserPresenter $userPresenter,
     ) {
     }
 
@@ -34,7 +34,7 @@ final readonly class AuthController
     {
         $user = $this->registration->register($this->registerValidator->validate($request->json()));
 
-        return Response::json(['data' => $this->presenter->registered($user)], 201);
+        return Response::json(['data' => $this->userPresenter->registered($user)], 201);
     }
 
     public function login(Request $request): Response
@@ -43,7 +43,7 @@ final readonly class AuthController
         $user = $this->authentication->authenticate($data, $request->remoteAddress);
         $token = $this->session->logIn($user->id);
 
-        return Response::json(['data' => ['user' => $this->presenter->loggedIn($user), 'csrf_token' => $token]]);
+        return Response::json(['data' => ['user' => $this->userPresenter->loggedIn($user), 'csrf_token' => $token]]);
     }
 
     public function logout(Request $request): Response

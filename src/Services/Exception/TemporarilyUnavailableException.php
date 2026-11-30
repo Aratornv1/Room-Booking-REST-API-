@@ -6,9 +6,6 @@ namespace Roombook\Services\Exception;
 
 use Roombook\Domain\Exception\DomainException;
 
-/**
- * A lock wait timed out, or the transaction kept conflicting with others.
- */
 final class TemporarilyUnavailableException extends DomainException
 {
 }

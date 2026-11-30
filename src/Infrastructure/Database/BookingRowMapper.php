@@ -10,9 +10,6 @@ use Roombook\Domain\Booking\BookingStatus;
 use Roombook\Domain\Booking\TimeSlot;
 use RuntimeException;
 
-/**
- * Turns the rows of a booking query into Booking objects.
- */
 final class BookingRowMapper
 {
     /**
@@ -22,27 +19,27 @@ final class BookingRowMapper
      *
      * @return list<Booking>
      */
-    public function map(array $rows): array
+    public function mapToBookings(array $rows): array
     {
-        $first = [];
-        $attendees = [];
+        $firstRowById = [];
+        $attendeesById = [];
 
         foreach ($rows as $row) {
             if (!is_array($row) || !is_int($row['id'])) {
                 throw new RuntimeException('Unexpected booking row.');
             }
 
-            $first[$row['id']] ??= $row;
-            $attendees[$row['id']] ??= [];
+            $firstRowById[$row['id']] ??= $row;
+            $attendeesById[$row['id']] ??= [];
 
             if (is_string($row['attendee'])) {
-                $attendees[$row['id']][] = $row['attendee'];
+                $attendeesById[$row['id']][] = $row['attendee'];
             }
         }
 
         $bookings = [];
 
-        foreach ($first as $id => $row) {
+        foreach ($firstRowById as $id => $row) {
             if (
                 !is_int($row['room_id'])
                 || !is_string($row['room_name'])
@@ -63,7 +60,7 @@ final class BookingRowMapper
                 $row['title'],
                 new TimeSlot(new DateTimeImmutable($row['starts_at']), new DateTimeImmutable($row['ends_at'])),
                 BookingStatus::from($row['status']),
-                $attendees[$id],
+                $attendeesById[$id],
             );
         }
 

@@ -16,16 +16,16 @@ final class AvailabilityDateValidator
     public function validate(array $query): string
     {
         $fields = FieldReader::forQuery($query);
-        $date = $fields->string('date');
+        $date = $fields->requiredString('date');
 
         if (
             preg_match('/^(\d{4})-(\d{2})-(\d{2})$/D', $date, $matches) !== 1
             || !checkdate((int) $matches[2], (int) $matches[3], (int) $matches[1])
         ) {
-            $fields->error('date', 'Must be a date as YYYY-MM-DD.');
+            $fields->addError('date', 'Must be a date as YYYY-MM-DD.');
         }
 
-        $fields->validate();
+        $fields->throwIfInvalid();
 
         return $date;
     }

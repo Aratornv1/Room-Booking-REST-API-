@@ -41,7 +41,7 @@ final readonly class SchedulePageRenderer
                 . '<th>Booked by</th></tr></thead><tbody>';
 
             foreach ($room->entries as $entry) {
-                $content .= $this->row($entry, $schedule->date, $schedule->timeZone, $viewer);
+                $content .= $this->renderRow($entry, $schedule->date, $schedule->timeZone, $viewer);
             }
 
             $content .= '</tbody></table>';
@@ -50,20 +50,17 @@ final readonly class SchedulePageRenderer
         return HtmlDocument::wrap('Schedule', $content);
     }
 
-    private function row(ScheduleEntry $entry, string $date, DateTimeZone $timeZone, User $viewer): string
+    private function renderRow(ScheduleEntry $entry, string $date, DateTimeZone $timeZone, User $viewer): string
     {
-        $visible = $this->visibility->canSeeDetails($viewer, $entry);
+        $showsDetails = $this->visibility->canSeeDetails($viewer, $entry);
 
-        return '<tr><td>' . HtmlDocument::escape(self::time($entry->start, $date, $timeZone))
-            . '</td><td>' . HtmlDocument::escape(self::time($entry->end, $date, $timeZone))
-            . '</td><td>' . HtmlDocument::escape($visible ? $entry->title : 'Booked')
-            . '</td><td>' . HtmlDocument::escape($visible ? $entry->ownerName : '') . '</td></tr>';
+        return '<tr><td>' . HtmlDocument::escape(self::formatLocalTime($entry->start, $date, $timeZone))
+            . '</td><td>' . HtmlDocument::escape(self::formatLocalTime($entry->end, $date, $timeZone))
+            . '</td><td>' . HtmlDocument::escape($showsDetails ? $entry->title : 'Booked')
+            . '</td><td>' . HtmlDocument::escape($showsDetails ? $entry->ownerName : '') . '</td></tr>';
     }
 
-    /**
-     * A time on another day, for a booking across midnight, is shown with its date.
-     */
-    private static function time(DateTimeImmutable $time, string $date, DateTimeZone $timeZone): string
+    private static function formatLocalTime(DateTimeImmutable $time, string $date, DateTimeZone $timeZone): string
     {
         $local = $time->setTimezone($timeZone);
 

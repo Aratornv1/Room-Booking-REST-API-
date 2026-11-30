@@ -12,7 +12,7 @@ final class AuthenticatedUser
     /**
      * Returns the user of a route that has the Authenticate middleware.
      */
-    public static function of(Request $request): User
+    public static function fromRequest(Request $request): User
     {
         return $request->user ?? throw new LogicException('This route needs authentication.');
     }

@@ -9,10 +9,7 @@ use Roombook\Domain\Booking\Exception\BookingOverlapException;
 
 interface BookingRepositoryInterface
 {
-    /**
-     * Counts the active bookings of a user that start after the given time.
-     */
-    public function countFuture(int $userId, DateTimeImmutable $now): int;
+    public function countFutureActive(int $userId, DateTimeImmutable $now): int;
 
     /**
      * Stores a new active booking with its attendees. Call it inside a transaction.
@@ -34,9 +31,9 @@ interface BookingRepositoryInterface
      *
      * @return list<Booking>
      */
-    public function find(?int $ownerId, ?BookingStatus $status, int $limit, int $offset): array;
+    public function findPage(?int $ownerId, ?BookingStatus $status, int $limit, int $offset): array;
 
-    public function count(?int $ownerId, ?BookingStatus $status): int;
+    public function countMatching(?int $ownerId, ?BookingStatus $status): int;
 
     /**
      * Cancels the booking only if it is active and has not started, in one atomic operation.

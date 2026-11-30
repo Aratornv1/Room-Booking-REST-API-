@@ -13,16 +13,13 @@ final readonly class RoomListingService
     {
     }
 
-    /**
-     * Only admins see disabled rooms.
-     */
-    public function list(RoomQuery $query, Role $role): RoomPage
+    public function listRooms(RoomQuery $query, Role $role): RoomPage
     {
         $includeInactive = $role === Role::Admin;
 
         return new RoomPage(
-            $this->rooms->find($query->minCapacity, $includeInactive, $query->perPage, $query->offset()),
-            $this->rooms->count($query->minCapacity, $includeInactive),
+            $this->rooms->findPage($query->minCapacity, $includeInactive, $query->perPage, $query->offset()),
+            $this->rooms->countMatching($query->minCapacity, $includeInactive),
         );
     }
 }

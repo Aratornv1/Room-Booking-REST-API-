@@ -18,9 +18,9 @@ final class CreateRoomValidator
     {
         $fields = new FieldReader($data, ['name', 'capacity']);
 
-        $name = $fields->text('name', Room::MAX_NAME_LENGTH);
-        $capacity = $fields->integer('capacity', Room::MIN_CAPACITY, Room::MAX_CAPACITY);
-        $fields->validate();
+        $name = $fields->requiredText('name', Room::MAX_NAME_LENGTH);
+        $capacity = $fields->requiredInteger('capacity', Room::MIN_CAPACITY, Room::MAX_CAPACITY);
+        $fields->throwIfInvalid();
 
         return new NewRoomData($name, $capacity);
     }

@@ -28,19 +28,18 @@ final readonly class AvailabilityService
      *
      * @throws RoomNotFoundException
      */
-    public function forDay(int $roomId, string $date): Availability
+    public function freeSlotsForDay(int $roomId, string $date): Availability
     {
         $room = $this->rooms->findById($roomId) ?? throw new RoomNotFoundException('The room was not found.');
         $day = CalendarDay::range($date, $this->timeZone);
-        $earliest = self::nextWholeMinute($this->clock->now());
-        $start = max($day->start, $earliest);
+        $earliestStart = self::nextWholeMinute($this->clock->now());
+        $windowStart = max($day->start, $earliestStart);
 
-        // A disabled room and a past day have no free time.
-        if (!$room->isActive || $start >= $day->end) {
+        if (!$room->isActive || $windowStart >= $day->end) {
             return new Availability($room, []);
         }
 
-        $window = new TimeRange($start, $day->end);
+        $window = new TimeRange($windowStart, $day->end);
 
         return new Availability(
             $room,

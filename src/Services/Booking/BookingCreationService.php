@@ -19,22 +19,18 @@ final readonly class BookingCreationService
         private BookingRepositoryInterface $bookings,
         private RoomRepositoryInterface $rooms,
         private UserRepositoryInterface $users,
-        private TransactionManagerInterface $transactions,
+        private TransactionManagerInterface $transactionManager,
         private BookingPolicy $policy,
         private ClockInterface $clock,
     ) {
     }
 
-    /**
-     * Creates a booking in one transaction. It fails with a domain exception if the room is missing
-     * or disabled, a rule is broken, the time is taken, or the database stays busy.
-     */
     public function create(int $ownerId, NewBookingData $data): Booking
     {
-        return $this->transactions->run(function () use ($ownerId, $data): Booking {
+        return $this->transactionManager->runInTransaction(function () use ($ownerId, $data): Booking {
             // Lock order: the user first, then the room.
             // The user lock makes bookings of one user wait for each other, so the limit holds.
-            $this->users->lock($ownerId);
+            $this->users->lockUntilTransactionEnds($ownerId);
             // Bookings of one room wait for each other, and the room cannot change until commit.
             // A shared lock let simultaneous inserts deadlock under the exclusion constraint.
             $room = $this->rooms->findAndLock($data->roomId)
@@ -46,7 +42,7 @@ final readonly class BookingCreationService
                 $room,
                 $data->slot,
                 count($data->attendees),
-                $this->bookings->countFuture($ownerId, $now),
+                $this->bookings->countFutureActive($ownerId, $now),
                 $now,
             );
 

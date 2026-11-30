@@ -14,15 +14,15 @@ final readonly class StatisticsController
 {
     public function __construct(
         private StatisticsService $statistics,
-        private StatisticsPeriodValidator $validator,
-        private RoomStatisticsPresenter $presenter,
+        private StatisticsPeriodValidator $periodValidator,
+        private RoomStatisticsPresenter $statisticsPresenter,
     ) {
     }
 
-    public function rooms(Request $request): Response
+    public function show(Request $request): Response
     {
-        $statistics = $this->statistics->rooms($this->validator->validate($request->query));
+        $statistics = $this->statistics->roomStatistics($this->periodValidator->validate($request->query));
 
-        return Response::json(['data' => array_map($this->presenter->present(...), $statistics)]);
+        return Response::json(['data' => array_map($this->statisticsPresenter->present(...), $statistics)]);
     }
 }

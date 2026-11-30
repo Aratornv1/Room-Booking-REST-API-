@@ -17,14 +17,14 @@ final readonly class TodayScheduleService
     ) {
     }
 
-    public function today(): DailySchedule
+    public function buildTodaySchedule(): DailySchedule
     {
         $date = $this->clock->now()->setTimezone($this->timeZone)->format('Y-m-d');
 
         return new DailySchedule(
             $date,
             $this->timeZone,
-            $this->reader->schedule(CalendarDay::range($date, $this->timeZone)),
+            $this->reader->roomSchedules(CalendarDay::range($date, $this->timeZone)),
         );
     }
 }

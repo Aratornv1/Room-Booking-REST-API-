@@ -12,9 +12,6 @@ use Roombook\Infrastructure\Database\ConnectionFactory;
 use Roombook\Infrastructure\Database\Migrator;
 use RuntimeException;
 
-/**
- * Gives each test a migrated, empty test database.
- */
 abstract class DatabaseTestCase extends TestCase
 {
     protected const string ROOT = __DIR__ . '/../..';

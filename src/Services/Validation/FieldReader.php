@@ -9,6 +9,7 @@ use DateTimeImmutable;
 /**
  * Reads the fields of a JSON object and collects all validation errors.
  * Fields that are not allowed are errors, so a client cannot set protected values.
+ * A reading method records an error and returns a placeholder, so that all fields are checked.
  */
 final class FieldReader
 {
@@ -40,15 +41,12 @@ final class FieldReader
         return new self($query, array_map(strval(...), array_keys($query)));
     }
 
-    /**
-     * Returns the value of a required string field, or an empty string after recording an error.
-     */
-    public function string(string $field): string
+    public function requiredString(string $field): string
     {
         $value = $this->data[$field] ?? null;
 
         if (!is_string($value)) {
-            $this->error($field, array_key_exists($field, $this->data) ? 'Must be a string.' : 'Is required.');
+            $this->addError($field, array_key_exists($field, $this->data) ? 'Must be a string.' : 'Is required.');
 
             return '';
         }
@@ -61,27 +59,21 @@ final class FieldReader
         return array_key_exists($field, $this->data);
     }
 
-    /**
-     * Returns a required, trimmed single-line text of at least 1 character.
-     */
-    public function text(string $field, int $maxLength): string
+    public function requiredText(string $field, int $maxLength): string
     {
-        $value = trim($this->string($field));
+        $value = trim($this->requiredString($field));
         $length = mb_strlen($value);
 
         if ($length < 1 || $length > $maxLength) {
-            $this->error($field, 'Must have from 1 to ' . $maxLength . ' characters.');
+            $this->addError($field, 'Must have from 1 to ' . $maxLength . ' characters.');
         } elseif (preg_match('/\p{Cc}/u', $value) === 1) {
-            $this->error($field, 'Must not contain control characters.');
+            $this->addError($field, 'Must not contain control characters.');
         }
 
         return $value;
     }
 
-    /**
-     * Returns a required JSON integer. Returns the minimum after recording an error.
-     */
-    public function integer(string $field, int $min, int $max): int
+    public function requiredInteger(string $field, int $min, int $max): int
     {
         $value = $this->data[$field] ?? null;
 
@@ -89,15 +81,12 @@ final class FieldReader
             return $value;
         }
 
-        $this->error($field, 'Must be an integer from ' . $min . ' to ' . $max . '.');
+        $this->addError($field, 'Must be an integer from ' . $min . ' to ' . $max . '.');
 
         return $min;
     }
 
-    /**
-     * Returns a required JSON boolean. Returns false after recording an error.
-     */
-    public function boolean(string $field): bool
+    public function requiredBoolean(string $field): bool
     {
         $value = $this->data[$field] ?? null;
 
@@ -105,15 +94,12 @@ final class FieldReader
             return $value;
         }
 
-        $this->error($field, 'Must be true or false.');
+        $this->addError($field, 'Must be true or false.');
 
         return false;
     }
 
-    /**
-     * Returns an optional integer from a query string, where all values are text.
-     */
-    public function queryInteger(string $field, int $default, int $min, int $max): int
+    public function optionalQueryInteger(string $field, int $default, int $min, int $max): int
     {
         if (!$this->has($field)) {
             return $default;
@@ -129,40 +115,37 @@ final class FieldReader
             }
         }
 
-        $this->error($field, 'Must be an integer from ' . $min . ' to ' . $max . '.');
+        $this->addError($field, 'Must be an integer from ' . $min . ' to ' . $max . '.');
 
         return $default;
     }
 
-    /**
-     * Returns a required date-time with a time zone, in UTC, or null after recording an error.
-     */
-    public function dateTime(string $field): ?DateTimeImmutable
+    public function requiredDateTime(string $field): ?DateTimeImmutable
     {
-        $value = $this->string($field);
+        $value = $this->requiredString($field);
         $time = DateTimeParser::parse($value);
 
         if ($time === null) {
-            $this->error($field, 'Must be a date and time with a time zone, such as 2030-01-01T10:00:00+02:00.');
+            $this->addError($field, 'Must be a date and time with a time zone, such as 2030-01-01T10:00:00+02:00.');
         }
 
         return $time;
     }
 
-    public function page(): int
+    public function pageNumber(): int
     {
-        return $this->queryInteger('page', 1, 1, 1_000_000);
+        return $this->optionalQueryInteger('page', 1, 1, 1_000_000);
     }
 
     public function perPage(): int
     {
-        return $this->queryInteger('per_page', 20, 1, 100);
+        return $this->optionalQueryInteger('per_page', 20, 1, 100);
     }
 
     /**
      * Records an error. The first error of a field is kept.
      */
-    public function error(string $field, string $message): void
+    public function addError(string $field, string $message): void
     {
         $this->errors[$field] ??= $message;
     }
@@ -170,7 +153,7 @@ final class FieldReader
     /**
      * @throws ValidationException
      */
-    public function validate(): void
+    public function throwIfInvalid(): void
     {
         if ($this->errors !== []) {
             throw new ValidationException($this->errors);

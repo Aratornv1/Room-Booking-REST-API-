@@ -15,6 +15,8 @@ use RuntimeException;
 
 final readonly class PdoBookingRepository implements BookingRepositoryInterface
 {
+    private const string EXCLUSION_VIOLATION = '23P01';
+
     private const string COLUMNS = 'b.id, b.room_id, r.name AS room_name, b.user_id, b.title,
         b.starts_at, b.ends_at, b.status, a.email AS attendee';
 
@@ -27,7 +29,7 @@ final readonly class PdoBookingRepository implements BookingRepositoryInterface
     ) {
     }
 
-    public function countFuture(int $userId, DateTimeImmutable $now): int
+    public function countFutureActive(int $userId, DateTimeImmutable $now): int
     {
         $statement = $this->connection->pdo()->prepare(
             "SELECT COUNT(*) FROM bookings
@@ -57,8 +59,10 @@ final readonly class PdoBookingRepository implements BookingRepositoryInterface
                 'ends_at' => PostgresTime::format($slot->end),
             ]);
         } catch (PDOException $exception) {
-            // 23P01 is an exclusion constraint violation.
-            if ($exception->getCode() === '23P01' && str_contains($exception->getMessage(), 'bookings_no_overlap')) {
+            $isOverlap = $exception->getCode() === self::EXCLUSION_VIOLATION
+                && str_contains($exception->getMessage(), 'bookings_no_overlap');
+
+            if ($isOverlap) {
                 throw new BookingOverlapException('The room is already booked.', previous: $exception);
             }
 
@@ -88,12 +92,12 @@ final readonly class PdoBookingRepository implements BookingRepositoryInterface
         );
         $statement->execute(['id' => $id]);
 
-        return $this->mapper->map($statement->fetchAll())[0] ?? null;
+        return $this->mapper->mapToBookings($statement->fetchAll())[0] ?? null;
     }
 
-    public function find(?int $ownerId, ?BookingStatus $status, int $limit, int $offset): array
+    public function findPage(?int $ownerId, ?BookingStatus $status, int $limit, int $offset): array
     {
-        [$where, $parameters] = self::filter($ownerId, $status);
+        [$where, $parameters] = self::buildWhereClause($ownerId, $status);
 
         // The page is selected before the join, so that LIMIT counts bookings and not attendees.
         $statement = $this->connection->pdo()->prepare(
@@ -107,12 +111,12 @@ final readonly class PdoBookingRepository implements BookingRepositoryInterface
         );
         $statement->execute($parameters + ['limit' => $limit, 'offset' => $offset]);
 
-        return $this->mapper->map($statement->fetchAll());
+        return $this->mapper->mapToBookings($statement->fetchAll());
     }
 
-    public function count(?int $ownerId, ?BookingStatus $status): int
+    public function countMatching(?int $ownerId, ?BookingStatus $status): int
     {
-        [$where, $parameters] = self::filter($ownerId, $status);
+        [$where, $parameters] = self::buildWhereClause($ownerId, $status);
         $statement = $this->connection->pdo()->prepare('SELECT COUNT(*) FROM bookings ' . $where);
         $statement->execute($parameters);
         $count = $statement->fetchColumn();
@@ -142,7 +146,7 @@ final readonly class PdoBookingRepository implements BookingRepositoryInterface
      *
      * @return array{string, array<string, int|string>}
      */
-    private static function filter(?int $ownerId, ?BookingStatus $status): array
+    private static function buildWhereClause(?int $ownerId, ?BookingStatus $status): array
     {
         $conditions = [];
         $parameters = [];

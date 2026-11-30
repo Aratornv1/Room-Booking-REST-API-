@@ -30,18 +30,18 @@ final readonly class FileLogger implements LoggerInterface
 
     public function info(string $message, array $context = []): void
     {
-        $this->write('info', $message, $context);
+        $this->writeEntry('info', $message, $context);
     }
 
     public function error(string $message, array $context = []): void
     {
-        $this->write('error', $message, $context);
+        $this->writeEntry('error', $message, $context);
     }
 
     /**
      * @param array<string, mixed> $context
      */
-    private function write(string $level, string $message, array $context): void
+    private function writeEntry(string $level, string $message, array $context): void
     {
         $entry = ['time' => gmdate('Y-m-d\TH:i:s\Z'), 'level' => $level, 'message' => $message] + $context;
         $line = json_encode(
@@ -50,7 +50,7 @@ final readonly class FileLogger implements LoggerInterface
         );
         $line = $line === false ? $message : $line;
 
-        if (!$this->append($line . "\n")) {
+        if (!$this->appendLine($line . "\n")) {
             error_log($line);
         }
     }
@@ -58,7 +58,7 @@ final readonly class FileLogger implements LoggerInterface
     /**
      * The "@" operator keeps a failed file operation from becoming an exception.
      */
-    private function append(string $line): bool
+    private function appendLine(string $line): bool
     {
         $directory = dirname($this->path);
 

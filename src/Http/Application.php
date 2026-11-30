@@ -6,9 +6,6 @@ namespace Roombook\Http;
 
 use Throwable;
 
-/**
- * Processes one request: gives it an ID, runs the route and turns errors into responses.
- */
 final readonly class Application
 {
     public function __construct(

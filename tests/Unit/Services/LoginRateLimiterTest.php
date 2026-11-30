@@ -29,16 +29,19 @@ final class LoginRateLimiterTest extends TestCase
             /** @var array<string, ThrottleState> */
             private array $states = [];
 
-            public function hit(string $keyHash, DateTimeImmutable $now, DateTimeImmutable $cutoff): ThrottleState
-            {
-                $state = $this->states[$keyHash] ?? null;
+            public function recordAttempt(
+                string $keyHash,
+                DateTimeImmutable $now,
+                DateTimeImmutable $cutoff,
+            ): ThrottleState {
+                $throttle = $this->states[$keyHash] ?? null;
 
-                return $this->states[$keyHash] = $state === null || $state->windowStartedAt <= $cutoff
+                return $this->states[$keyHash] = $throttle === null || $throttle->windowStartedAt <= $cutoff
                     ? new ThrottleState(1, $now)
-                    : new ThrottleState($state->attempts + 1, $state->windowStartedAt);
+                    : new ThrottleState($throttle->attempts + 1, $throttle->windowStartedAt);
             }
 
-            public function delete(string $keyHash): void
+            public function reset(string $keyHash): void
             {
                 unset($this->states[$keyHash]);
             }
@@ -51,7 +54,7 @@ final class LoginRateLimiterTest extends TestCase
         $this->now = $this->now->modify('+100 seconds');
 
         try {
-            $this->limiter->attempt('a@example.com', '10.0.0.1');
+            $this->limiter->registerAttempt('a@example.com', '10.0.0.1');
             self::fail('An exception was expected.');
         } catch (TooManyLoginAttemptsException $exception) {
             self::assertSame(800, $exception->retryAfterSeconds);
@@ -62,8 +65,8 @@ final class LoginRateLimiterTest extends TestCase
     {
         $this->attempts(5);
 
-        $this->limiter->attempt('b@example.com', '10.0.0.1');
-        $this->limiter->attempt('a@example.com', '10.0.0.2');
+        $this->limiter->registerAttempt('b@example.com', '10.0.0.1');
+        $this->limiter->registerAttempt('a@example.com', '10.0.0.2');
 
         $this->expectNotToPerformAssertions();
     }
@@ -73,7 +76,7 @@ final class LoginRateLimiterTest extends TestCase
         $this->attempts(5);
         $this->now = $this->now->modify('+900 seconds');
 
-        $this->limiter->attempt('a@example.com', '10.0.0.1');
+        $this->limiter->registerAttempt('a@example.com', '10.0.0.1');
 
         $this->expectNotToPerformAssertions();
     }
@@ -85,13 +88,13 @@ final class LoginRateLimiterTest extends TestCase
 
         $this->expectException(TooManyLoginAttemptsException::class);
 
-        $this->limiter->attempt('a@example.com', '10.0.0.1');
+        $this->limiter->registerAttempt('a@example.com', '10.0.0.1');
     }
 
     public function testSuccessResetsTheEmailAndAddressCounter(): void
     {
         $this->attempts(5);
-        $this->limiter->succeeded('a@example.com', '10.0.0.1');
+        $this->limiter->resetAfterSuccess('a@example.com', '10.0.0.1');
 
         $this->attempts(5);
 
@@ -101,19 +104,19 @@ final class LoginRateLimiterTest extends TestCase
     public function testTheTwentyFirstAttemptFromOneAddressIsBlocked(): void
     {
         for ($number = 1; $number <= 20; $number++) {
-            $this->limiter->attempt("user$number@example.com", '10.0.0.1');
-            $this->limiter->succeeded("user$number@example.com", '10.0.0.1');
+            $this->limiter->registerAttempt("user$number@example.com", '10.0.0.1');
+            $this->limiter->resetAfterSuccess("user$number@example.com", '10.0.0.1');
         }
 
         $this->expectException(TooManyLoginAttemptsException::class);
 
-        $this->limiter->attempt('another@example.com', '10.0.0.1');
+        $this->limiter->registerAttempt('another@example.com', '10.0.0.1');
     }
 
     private function attempts(int $count): void
     {
         for ($number = 0; $number < $count; $number++) {
-            $this->limiter->attempt('a@example.com', '10.0.0.1');
+            $this->limiter->registerAttempt('a@example.com', '10.0.0.1');
         }
     }
 }

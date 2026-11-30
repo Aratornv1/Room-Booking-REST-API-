@@ -11,16 +11,13 @@ use Roombook\Services\Schedule\ScheduleEntry;
 use Roombook\Services\Schedule\ScheduleReaderInterface;
 use RuntimeException;
 
-/**
- * Read-only query of the schedule.
- */
 final readonly class PdoScheduleReader implements ScheduleReaderInterface
 {
     public function __construct(private Connection $connection)
     {
     }
 
-    public function schedule(TimeRange $period): array
+    public function roomSchedules(TimeRange $period): array
     {
         $statement = $this->connection->pdo()->prepare(
             "SELECT r.id AS room_id, r.name AS room_name,
@@ -39,19 +36,29 @@ final readonly class PdoScheduleReader implements ScheduleReaderInterface
         $statement->execute([
             'period_start' => PostgresTime::format($period->start),
             'period_end' => PostgresTime::format($period->end),
-            'earliest_start' => OverlapLowerBound::for($period),
+            'earliest_start' => EarliestOverlapStart::forPeriod($period),
         ]);
 
-        $names = [];
-        $entries = [];
+        return self::groupByRoom($statement->fetchAll());
+    }
 
-        foreach ($statement->fetchAll() as $row) {
+    /**
+     * @param array<array-key, mixed> $rows
+     *
+     * @return list<RoomSchedule>
+     */
+    private static function groupByRoom(array $rows): array
+    {
+        $roomNamesById = [];
+        $entriesByRoomId = [];
+
+        foreach ($rows as $row) {
             if (!is_array($row) || !is_int($row['room_id']) || !is_string($row['room_name'])) {
                 throw new RuntimeException('Unexpected schedule row.');
             }
 
-            $names[$row['room_id']] = $row['room_name'];
-            $entries[$row['room_id']] ??= [];
+            $roomNamesById[$row['room_id']] = $row['room_name'];
+            $entriesByRoomId[$row['room_id']] ??= [];
 
             // A room without bookings has one row with empty booking columns.
             if (
@@ -61,7 +68,7 @@ final readonly class PdoScheduleReader implements ScheduleReaderInterface
                 && is_int($row['user_id'])
                 && is_string($row['owner_name'])
             ) {
-                $entries[$row['room_id']][] = new ScheduleEntry(
+                $entriesByRoomId[$row['room_id']][] = new ScheduleEntry(
                     new DateTimeImmutable($row['starts_at']),
                     new DateTimeImmutable($row['ends_at']),
                     $row['user_id'],
@@ -73,8 +80,8 @@ final readonly class PdoScheduleReader implements ScheduleReaderInterface
 
         $schedule = [];
 
-        foreach ($names as $id => $name) {
-            $schedule[] = new RoomSchedule($name, $entries[$id]);
+        foreach ($roomNamesById as $id => $name) {
+            $schedule[] = new RoomSchedule($name, $entriesByRoomId[$id]);
         }
 
         return $schedule;

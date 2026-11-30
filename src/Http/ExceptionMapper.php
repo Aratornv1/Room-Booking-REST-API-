@@ -21,9 +21,6 @@ use Roombook\Services\Auth\Exception\TooManyLoginAttemptsException;
 use Roombook\Services\Exception\TemporarilyUnavailableException;
 use Roombook\Services\Validation\ValidationException;
 
-/**
- * The only place that maps domain errors to HTTP.
- */
 final class ExceptionMapper
 {
     /**

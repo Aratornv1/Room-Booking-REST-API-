@@ -23,13 +23,13 @@ final class RoomChangesValidator
         $fields = new FieldReader($data, ['name', 'capacity', 'is_active']);
 
         $changes = new RoomChanges(
-            $fields->has('name') ? $fields->text('name', Room::MAX_NAME_LENGTH) : null,
+            $fields->has('name') ? $fields->requiredText('name', Room::MAX_NAME_LENGTH) : null,
             $fields->has('capacity')
-                ? $fields->integer('capacity', Room::MIN_CAPACITY, Room::MAX_CAPACITY)
+                ? $fields->requiredInteger('capacity', Room::MIN_CAPACITY, Room::MAX_CAPACITY)
                 : null,
-            $fields->has('is_active') ? $fields->boolean('is_active') : null,
+            $fields->has('is_active') ? $fields->requiredBoolean('is_active') : null,
         );
-        $fields->validate();
+        $fields->throwIfInvalid();
 
         return $changes;
     }

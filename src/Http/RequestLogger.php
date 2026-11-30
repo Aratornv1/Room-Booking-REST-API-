@@ -6,9 +6,6 @@ namespace Roombook\Http;
 
 use Roombook\Services\Logging\LoggerInterface;
 
-/**
- * Writes one entry for each request.
- */
 final readonly class RequestLogger
 {
     public function __construct(private LoggerInterface $logger)

@@ -4,9 +4,6 @@ declare(strict_types=1);
 
 namespace Roombook\Services\Rendering\Html;
 
-/**
- * The page frame and the escaping used by all HTML pages.
- */
 final class HtmlDocument
 {
     /**

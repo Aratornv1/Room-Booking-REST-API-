@@ -13,7 +13,7 @@ use Roombook\Services\ClockInterface;
 final readonly class BookingCancellationService
 {
     public function __construct(
-        private BookingReadService $reader,
+        private BookingReadService $bookingReader,
         private BookingRepositoryInterface $bookings,
         private BookingPolicy $policy,
         private ClockInterface $clock,
@@ -26,7 +26,7 @@ final readonly class BookingCancellationService
      */
     public function cancel(User $user, int $id): void
     {
-        $booking = $this->reader->get($user, $id);
+        $booking = $this->bookingReader->getBooking($user, $id);
         $now = $this->clock->now();
 
         // The repository repeats the check atomically, for two cancellations at the same time.

@@ -11,7 +11,7 @@ interface UserRepositoryInterface
     /**
      * Locks the user row until the end of the current transaction.
      */
-    public function lock(int $id): void;
+    public function lockUntilTransactionEnds(int $id): void;
 
     public function findByEmail(string $email): ?User;
 

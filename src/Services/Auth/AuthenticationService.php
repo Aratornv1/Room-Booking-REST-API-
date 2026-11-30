@@ -24,13 +24,13 @@ final readonly class AuthenticationService
      */
     public function authenticate(LoginData $data, string $ip): User
     {
-        $this->rateLimiter->attempt($data->email, $ip);
+        $this->rateLimiter->registerAttempt($data->email, $ip);
 
         $user = $this->users->findByEmail($data->email);
 
-        $valid = $this->passwords->verify($data->password, $user?->passwordHash);
+        $passwordMatches = $this->passwords->verify($data->password, $user?->passwordHash);
 
-        if ($user === null || !$valid) {
+        if ($user === null || !$passwordMatches) {
             throw new InvalidCredentialsException('Invalid credentials.');
         }
 
@@ -38,7 +38,7 @@ final readonly class AuthenticationService
             $this->users->updatePasswordHash($user->id, $this->passwords->hash($data->password));
         }
 
-        $this->rateLimiter->succeeded($data->email, $ip);
+        $this->rateLimiter->resetAfterSuccess($data->email, $ip);
 
         return $user;
     }

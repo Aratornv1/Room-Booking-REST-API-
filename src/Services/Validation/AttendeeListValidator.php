@@ -12,14 +12,12 @@ final class AttendeeListValidator
     private const int MAX_ATTENDEES = Room::MAX_CAPACITY - 1;
 
     /**
-     * Records the errors of the guest list and returns the accepted emails in lowercase.
-     *
      * @return list<string>
      */
-    public function read(FieldReader $fields, mixed $value, string $ownerEmail): array
+    public function readEmails(FieldReader $fields, mixed $value, string $ownerEmail): array
     {
         if (!is_array($value) || !array_is_list($value) || count($value) > self::MAX_ATTENDEES) {
-            $fields->error('attendees', 'Must be a list of at most ' . self::MAX_ATTENDEES . ' emails.');
+            $fields->addError('attendees', 'Must be a list of at most ' . self::MAX_ATTENDEES . ' emails.');
 
             return [];
         }
@@ -33,11 +31,11 @@ final class AttendeeListValidator
                 strlen($email) > CredentialReader::MAX_EMAIL_LENGTH
                 || filter_var($email, FILTER_VALIDATE_EMAIL) === false
             ) {
-                $fields->error('attendees', 'Every attendee must be a valid email address.');
+                $fields->addError('attendees', 'Every attendee must be a valid email address.');
             } elseif ($email === $ownerEmail) {
-                $fields->error('attendees', 'Do not add yourself. The owner already counts as an attendee.');
+                $fields->addError('attendees', 'Do not add yourself. The owner already counts as an attendee.');
             } elseif (in_array($email, $emails, true)) {
-                $fields->error('attendees', 'An email is repeated.');
+                $fields->addError('attendees', 'An email is repeated.');
             } else {
                 $emails[] = $email;
             }

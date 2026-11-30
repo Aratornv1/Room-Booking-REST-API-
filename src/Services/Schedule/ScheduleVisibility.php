@@ -9,9 +9,6 @@ use Roombook\Domain\User\User;
 
 final class ScheduleVisibility
 {
-    /**
-     * Other users see only that the time is booked.
-     */
     public function canSeeDetails(User $viewer, ScheduleEntry $entry): bool
     {
         return $viewer->role === Role::Admin || $viewer->id === $entry->ownerId;

@@ -54,9 +54,6 @@ final class BookingPolicy
         }
     }
 
-    /**
-     * Only an active booking that has not started can be cancelled.
-     */
     public function canCancel(BookingStatus $status, TimeSlot $slot, DateTimeImmutable $now): bool
     {
         return $status === BookingStatus::Active && $slot->start > $now;

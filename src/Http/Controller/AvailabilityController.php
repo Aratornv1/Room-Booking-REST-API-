@@ -15,17 +15,17 @@ final readonly class AvailabilityController
 {
     public function __construct(
         private AvailabilityService $availability,
-        private AvailabilityDateValidator $validator,
-        private AvailabilityPresenter $presenter,
+        private AvailabilityDateValidator $dateValidator,
+        private AvailabilityPresenter $availabilityPresenter,
         private DateTimeZone $timeZone,
     ) {
     }
 
     public function show(Request $request): Response
     {
-        $date = $this->validator->validate($request->query);
-        $availability = $this->availability->forDay((int) $request->routeParameter('id'), $date);
+        $date = $this->dateValidator->validate($request->query);
+        $availability = $this->availability->freeSlotsForDay((int) $request->routeParameter('id'), $date);
 
-        return Response::json(['data' => $this->presenter->present($availability, $date, $this->timeZone)]);
+        return Response::json(['data' => $this->availabilityPresenter->present($availability, $date, $this->timeZone)]);
     }
 }

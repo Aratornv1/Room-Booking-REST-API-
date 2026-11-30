@@ -15,7 +15,7 @@ final readonly class PdoLoginThrottleRepository implements LoginThrottleReposito
     {
     }
 
-    public function hit(string $keyHash, DateTimeImmutable $now, DateTimeImmutable $cutoff): ThrottleState
+    public function recordAttempt(string $keyHash, DateTimeImmutable $now, DateTimeImmutable $cutoff): ThrottleState
     {
         $statement = $this->connection->pdo()->prepare(
             'INSERT INTO login_throttles AS t (key_hash, attempts, window_started_at)
@@ -44,7 +44,7 @@ final readonly class PdoLoginThrottleRepository implements LoginThrottleReposito
         return new ThrottleState($row['attempts'], new DateTimeImmutable($row['window_started_at']));
     }
 
-    public function delete(string $keyHash): void
+    public function reset(string $keyHash): void
     {
         $this->connection->pdo()
             ->prepare('DELETE FROM login_throttles WHERE key_hash = :key_hash')

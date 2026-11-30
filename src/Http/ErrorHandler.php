@@ -8,9 +8,6 @@ use Roombook\Domain\Exception\DomainException;
 use Roombook\Http\Exception\HttpException;
 use Throwable;
 
-/**
- * Turns an exception into a safe response.
- */
 final readonly class ErrorHandler
 {
     public function __construct(

@@ -14,5 +14,5 @@ interface ScheduleReaderInterface
      *
      * @return list<RoomSchedule>
      */
-    public function schedule(TimeRange $period): array;
+    public function roomSchedules(TimeRange $period): array;
 }

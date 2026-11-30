@@ -19,11 +19,11 @@ final class RoomQueryValidator
         $fields = FieldReader::forQuery($query);
 
         $result = new RoomQuery(
-            $fields->queryInteger('min_capacity', Room::MIN_CAPACITY, Room::MIN_CAPACITY, Room::MAX_CAPACITY),
-            $fields->page(),
+            $fields->optionalQueryInteger('min_capacity', Room::MIN_CAPACITY, Room::MIN_CAPACITY, Room::MAX_CAPACITY),
+            $fields->pageNumber(),
             $fields->perPage(),
         );
-        $fields->validate();
+        $fields->throwIfInvalid();
 
         return $result;
     }

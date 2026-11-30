@@ -18,34 +18,34 @@ use Roombook\Services\Validation\RoomQueryValidator;
 final readonly class RoomController
 {
     public function __construct(
-        private RoomListingService $listing,
-        private RoomManagementService $management,
-        private RoomQueryValidator $queryValidator,
-        private CreateRoomValidator $createValidator,
-        private RoomChangesValidator $changesValidator,
-        private RoomPresenter $presenter,
-        private PageMetaPresenter $meta,
+        private RoomListingService $roomListing,
+        private RoomManagementService $roomManagement,
+        private RoomQueryValidator $roomQueryValidator,
+        private CreateRoomValidator $createRoomValidator,
+        private RoomChangesValidator $roomChangesValidator,
+        private RoomPresenter $roomPresenter,
+        private PageMetaPresenter $pageMetaPresenter,
     ) {
     }
 
     public function list(Request $request): Response
     {
-        $user = AuthenticatedUser::of($request);
-        $query = $this->queryValidator->validate($request->query);
-        $page = $this->listing->list($query, $user->role);
+        $user = AuthenticatedUser::fromRequest($request);
+        $query = $this->roomQueryValidator->validate($request->query);
+        $page = $this->roomListing->listRooms($query, $user->role);
 
         return Response::json([
-            'data' => array_map($this->presenter->present(...), $page->rooms),
-            'meta' => $this->meta->present($query->page, $query->perPage, $page->total),
+            'data' => array_map($this->roomPresenter->present(...), $page->rooms),
+            'meta' => $this->pageMetaPresenter->present($query->page, $query->perPage, $page->total),
         ]);
     }
 
     public function create(Request $request): Response
     {
-        $room = $this->management->create($this->createValidator->validate($request->json()));
+        $room = $this->roomManagement->create($this->createRoomValidator->validate($request->json()));
 
         return Response::json(
-            ['data' => $this->presenter->present($room)],
+            ['data' => $this->roomPresenter->present($room)],
             201,
             ['Location' => '/api/rooms/' . $room->id],
         );
@@ -53,11 +53,11 @@ final readonly class RoomController
 
     public function update(Request $request): Response
     {
-        $room = $this->management->update(
+        $room = $this->roomManagement->update(
             (int) $request->routeParameter('id'),
-            $this->changesValidator->validate($request->json()),
+            $this->roomChangesValidator->validate($request->json()),
         );
 
-        return Response::json(['data' => $this->presenter->present($room)]);
+        return Response::json(['data' => $this->roomPresenter->present($room)]);
     }
 }

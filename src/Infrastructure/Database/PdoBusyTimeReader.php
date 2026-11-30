@@ -9,9 +9,6 @@ use Roombook\Domain\Time\TimeRange;
 use Roombook\Services\Availability\BusyTimeReaderInterface;
 use RuntimeException;
 
-/**
- * Read-only query of the busy time of a room.
- */
 final readonly class PdoBusyTimeReader implements BusyTimeReaderInterface
 {
     public function __construct(private Connection $connection)

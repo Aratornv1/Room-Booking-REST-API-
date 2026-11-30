@@ -21,21 +21,21 @@ final class RegisterValidator
     {
         $fields = new FieldReader($data, ['name', 'email', 'password']);
 
-        $name = $fields->text('name', self::MAX_NAME_LENGTH);
+        $name = $fields->requiredText('name', self::MAX_NAME_LENGTH);
 
         $email = CredentialReader::email($fields);
 
         if (filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
-            $fields->error('email', 'Must be a valid email address.');
+            $fields->addError('email', 'Must be a valid email address.');
         }
 
         $password = CredentialReader::password($fields);
 
         if (mb_strlen($password) < self::MIN_PASSWORD_LENGTH) {
-            $fields->error('password', 'Must have at least ' . self::MIN_PASSWORD_LENGTH . ' characters.');
+            $fields->addError('password', 'Must have at least ' . self::MIN_PASSWORD_LENGTH . ' characters.');
         }
 
-        $fields->validate();
+        $fields->throwIfInvalid();
 
         return new RegisterData($name, $email, $password);
     }

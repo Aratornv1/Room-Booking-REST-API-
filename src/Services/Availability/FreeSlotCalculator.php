@@ -10,35 +10,33 @@ use Roombook\Domain\Time\TimeRange;
 final class FreeSlotCalculator
 {
     /**
-     * Returns the parts of the window that are not busy and are long enough for a booking.
-     *
      * @param list<TimeRange> $busy Ordered by start
      *
      * @return list<TimeRange>
      */
     public function calculate(TimeRange $window, array $busy): array
     {
-        $free = [];
-        $cursor = $window->start;
+        $freeRanges = [];
+        $freeFrom = $window->start;
 
-        foreach ($busy as $range) {
-            if ($range->end <= $cursor || $range->start >= $window->end) {
+        foreach ($busy as $busyRange) {
+            if ($busyRange->end <= $freeFrom || $busyRange->start >= $window->end) {
                 continue;
             }
 
-            if ($range->start > $cursor) {
-                $free[] = new TimeRange($cursor, $range->start);
+            if ($busyRange->start > $freeFrom) {
+                $freeRanges[] = new TimeRange($freeFrom, $busyRange->start);
             }
 
-            $cursor = $range->end;
+            $freeFrom = $busyRange->end;
         }
 
-        if ($cursor < $window->end) {
-            $free[] = new TimeRange($cursor, $window->end);
+        if ($freeFrom < $window->end) {
+            $freeRanges[] = new TimeRange($freeFrom, $window->end);
         }
 
         return array_values(array_filter(
-            $free,
+            $freeRanges,
             static fn (TimeRange $range): bool =>
                 $range->end->getTimestamp() - $range->start->getTimestamp() >= TimeSlot::MIN_MINUTES * 60,
         ));

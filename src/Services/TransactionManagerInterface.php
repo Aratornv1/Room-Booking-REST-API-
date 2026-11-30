@@ -22,5 +22,5 @@ interface TransactionManagerInterface
      *
      * @throws TemporarilyUnavailableException
      */
-    public function run(Closure $operation): mixed;
+    public function runInTransaction(Closure $operation): mixed;
 }

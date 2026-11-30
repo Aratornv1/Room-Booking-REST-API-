@@ -15,8 +15,8 @@ final readonly class StatisticsService
     /**
      * @return list<RoomStatistics>
      */
-    public function rooms(TimeRange $period): array
+    public function roomStatistics(TimeRange $period): array
     {
-        return $this->reader->rooms($period);
+        return $this->reader->roomStatistics($period);
     }
 }

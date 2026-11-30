@@ -9,16 +9,13 @@ use Roombook\Services\Statistics\RoomStatistics;
 use Roombook\Services\Statistics\StatisticsReaderInterface;
 use RuntimeException;
 
-/**
- * Read-only query of the room statistics.
- */
 final readonly class PdoStatisticsReader implements StatisticsReaderInterface
 {
     public function __construct(private Connection $connection)
     {
     }
 
-    public function rooms(TimeRange $period): array
+    public function roomStatistics(TimeRange $period): array
     {
         // FILTER is required: LEAST and GREATEST ignore NULL, so an empty room would count as full.
         $statement = $this->connection->pdo()->prepare(
@@ -46,30 +43,29 @@ final readonly class PdoStatisticsReader implements StatisticsReaderInterface
         $statement->execute([
             'period_start' => PostgresTime::format($period->start),
             'period_end' => PostgresTime::format($period->end),
-            'earliest_start' => OverlapLowerBound::for($period),
+            'earliest_start' => EarliestOverlapStart::forPeriod($period),
         ]);
 
-        $result = [];
+        return array_values(array_map(self::mapToRoomStatistics(...), $statement->fetchAll()));
+    }
 
-        foreach ($statement->fetchAll() as $row) {
-            if (
-                !is_array($row)
-                || !is_int($row['id'])
-                || !is_string($row['name'])
-                || !is_int($row['bookings_count'])
-                || !is_numeric($row['booked_seconds'])
-            ) {
-                throw new RuntimeException('Unexpected statistics row.');
-            }
-
-            $result[] = new RoomStatistics(
-                $row['id'],
-                $row['name'],
-                $row['bookings_count'],
-                round((float) $row['booked_seconds'] / 3600, 2),
-            );
+    private static function mapToRoomStatistics(mixed $row): RoomStatistics
+    {
+        if (
+            !is_array($row)
+            || !is_int($row['id'])
+            || !is_string($row['name'])
+            || !is_int($row['bookings_count'])
+            || !is_numeric($row['booked_seconds'])
+        ) {
+            throw new RuntimeException('Unexpected statistics row.');
         }
 
-        return $result;
+        return new RoomStatistics(
+            $row['id'],
+            $row['name'],
+            $row['bookings_count'],
+            round((float) $row['booked_seconds'] / 3600, 2),
+        );
     }
 }

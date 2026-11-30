@@ -14,5 +14,5 @@ interface StatisticsReaderInterface
      *
      * @return list<RoomStatistics>
      */
-    public function rooms(TimeRange $period): array;
+    public function roomStatistics(TimeRange $period): array;
 }

@@ -13,8 +13,7 @@ use Throwable;
  */
 final readonly class Migrator
 {
-    /** Any constant number that all migration processes share. */
-    private const int LOCK_KEY = 727_001;
+    private const int ADVISORY_LOCK_KEY = 727_001;
 
     public function __construct(
         private PDO $pdo,
@@ -23,8 +22,6 @@ final readonly class Migrator
     }
 
     /**
-     * Applies all missing migrations in order.
-     *
      * @return list<string> The versions applied by this call
      */
     public function migrate(): array
@@ -32,7 +29,7 @@ final readonly class Migrator
         $files = $this->files();
 
         // Two processes must not apply the same migration at the same time.
-        $this->pdo->exec('SELECT pg_advisory_lock(' . self::LOCK_KEY . ')');
+        $this->pdo->exec('SELECT pg_advisory_lock(' . self::ADVISORY_LOCK_KEY . ')');
 
         try {
             $this->pdo->exec(
@@ -58,7 +55,7 @@ final readonly class Migrator
 
             return $applied;
         } finally {
-            $this->pdo->exec('SELECT pg_advisory_unlock(' . self::LOCK_KEY . ')');
+            $this->pdo->exec('SELECT pg_advisory_unlock(' . self::ADVISORY_LOCK_KEY . ')');
         }
     }
 

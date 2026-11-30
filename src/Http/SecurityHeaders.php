@@ -6,9 +6,6 @@ namespace Roombook\Http;
 
 final class SecurityHeaders
 {
-    /**
-     * Adds the headers that every response has.
-     */
     public static function apply(Response $response): Response
     {
         return $response->withHeaders([

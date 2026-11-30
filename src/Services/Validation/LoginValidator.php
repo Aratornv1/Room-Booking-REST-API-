@@ -28,16 +28,16 @@ final class LoginValidator
             || strlen($email) > CredentialReader::MAX_EMAIL_LENGTH
             || preg_match('/^[^\p{Cc}]*$/Du', $email) !== 1
         ) {
-            $fields->error('email', 'Must be a valid email address.');
+            $fields->addError('email', 'Must be a valid email address.');
         }
 
         $password = CredentialReader::password($fields);
 
         if ($password === '') {
-            $fields->error('password', 'Is required.');
+            $fields->addError('password', 'Is required.');
         }
 
-        $fields->validate();
+        $fields->throwIfInvalid();
 
         return new LoginData($email, $password);
     }
