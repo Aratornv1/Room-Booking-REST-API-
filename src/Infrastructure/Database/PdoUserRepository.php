@@ -14,6 +14,7 @@ use RuntimeException;
 final readonly class PdoUserRepository implements UserRepositoryInterface
 {
     private const string COLUMNS = 'id, name, email, role, password_hash';
+    private const string UNIQUE_VIOLATION = '23505';
 
     public function __construct(private Connection $connection)
     {
@@ -26,10 +27,10 @@ final readonly class PdoUserRepository implements UserRepositoryInterface
         );
         $statement->execute(['id' => $id]);
 
-        return self::toUser($statement->fetch());
+        return self::mapToUser($statement->fetch());
     }
 
-    public function lock(int $id): void
+    public function lockUntilTransactionEnds(int $id): void
     {
         // Unlike FOR UPDATE, this does not block the key share locks of foreign key checks.
         $statement = $this->connection->pdo()->prepare('SELECT id FROM users WHERE id = :id FOR NO KEY UPDATE');
@@ -47,7 +48,7 @@ final readonly class PdoUserRepository implements UserRepositoryInterface
         );
         $statement->execute(['email' => $email]);
 
-        return self::toUser($statement->fetch());
+        return self::mapToUser($statement->fetch());
     }
 
     public function create(string $name, string $email, string $passwordHash): User
@@ -61,15 +62,17 @@ final readonly class PdoUserRepository implements UserRepositoryInterface
         try {
             $statement->execute(['name' => $name, 'email' => $email, 'password_hash' => $passwordHash]);
         } catch (PDOException $exception) {
-            // 23505 is a unique constraint violation.
-            if ($exception->getCode() === '23505' && str_contains($exception->getMessage(), 'users_email_key')) {
+            $isTakenEmail = $exception->getCode() === self::UNIQUE_VIOLATION
+                && str_contains($exception->getMessage(), 'users_email_key');
+
+            if ($isTakenEmail) {
                 throw new EmailTakenException('The email is already registered.', previous: $exception);
             }
 
             throw $exception;
         }
 
-        return self::toUser($statement->fetch()) ?? throw new RuntimeException('The user was not created.');
+        return self::mapToUser($statement->fetch()) ?? throw new RuntimeException('The user was not created.');
     }
 
     public function updatePasswordHash(int $id, string $passwordHash): void
@@ -79,7 +82,7 @@ final readonly class PdoUserRepository implements UserRepositoryInterface
             ->execute(['password_hash' => $passwordHash, 'id' => $id]);
     }
 
-    private static function toUser(mixed $row): ?User
+    private static function mapToUser(mixed $row): ?User
     {
         if ($row === false) {
             return null;

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Roombook\Infrastructure\Logging;
 
+use Roombook\Services\Logging\LoggerInterface;
+
 /**
  * Appends JSON lines to a file. The directory gets mode 0750 and the file 0640 when created.
  * If the file cannot be written, the entry goes to the PHP error log, and the request continues.
@@ -28,18 +30,18 @@ final readonly class FileLogger implements LoggerInterface
 
     public function info(string $message, array $context = []): void
     {
-        $this->write('info', $message, $context);
+        $this->writeEntry('info', $message, $context);
     }
 
     public function error(string $message, array $context = []): void
     {
-        $this->write('error', $message, $context);
+        $this->writeEntry('error', $message, $context);
     }
 
     /**
      * @param array<string, mixed> $context
      */
-    private function write(string $level, string $message, array $context): void
+    private function writeEntry(string $level, string $message, array $context): void
     {
         $entry = ['time' => gmdate('Y-m-d\TH:i:s\Z'), 'level' => $level, 'message' => $message] + $context;
         $line = json_encode(
@@ -48,7 +50,7 @@ final readonly class FileLogger implements LoggerInterface
         );
         $line = $line === false ? $message : $line;
 
-        if (!$this->append($line . "\n")) {
+        if (!$this->appendLine($line . "\n")) {
             error_log($line);
         }
     }
@@ -56,7 +58,7 @@ final readonly class FileLogger implements LoggerInterface
     /**
      * The "@" operator keeps a failed file operation from becoming an exception.
      */
-    private function append(string $line): bool
+    private function appendLine(string $line): bool
     {
         $directory = dirname($this->path);
 

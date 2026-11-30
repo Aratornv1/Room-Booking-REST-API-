@@ -14,6 +14,7 @@ use RuntimeException;
 final readonly class PdoRoomRepository implements RoomRepositoryInterface
 {
     private const string COLUMNS = 'id, name, capacity, is_active';
+    private const string UNIQUE_VIOLATION = '23505';
 
     private const string FILTER = 'capacity >= :min_capacity
         AND (is_active OR CAST(:include_inactive AS boolean))';
@@ -22,7 +23,7 @@ final readonly class PdoRoomRepository implements RoomRepositoryInterface
     {
     }
 
-    public function find(int $minCapacity, bool $includeInactive, int $limit, int $offset): array
+    public function findPage(int $minCapacity, bool $includeInactive, int $limit, int $offset): array
     {
         $statement = $this->connection->pdo()->prepare(
             'SELECT ' . self::COLUMNS . ' FROM rooms WHERE ' . self::FILTER
@@ -30,20 +31,20 @@ final readonly class PdoRoomRepository implements RoomRepositoryInterface
         );
         $statement->execute([
             'min_capacity' => $minCapacity,
-            'include_inactive' => self::boolean($includeInactive),
+            'include_inactive' => self::toPostgresBoolean($includeInactive),
             'limit' => $limit,
             'offset' => $offset,
         ]);
 
-        return array_values(array_map(self::toRoom(...), $statement->fetchAll()));
+        return array_values(array_map(self::mapToRoom(...), $statement->fetchAll()));
     }
 
-    public function count(int $minCapacity, bool $includeInactive): int
+    public function countMatching(int $minCapacity, bool $includeInactive): int
     {
         $statement = $this->connection->pdo()->prepare('SELECT COUNT(*) FROM rooms WHERE ' . self::FILTER);
         $statement->execute([
             'min_capacity' => $minCapacity,
-            'include_inactive' => self::boolean($includeInactive),
+            'include_inactive' => self::toPostgresBoolean($includeInactive),
         ]);
         $count = $statement->fetchColumn();
 
@@ -52,15 +53,15 @@ final readonly class PdoRoomRepository implements RoomRepositoryInterface
 
     public function findById(int $id): ?Room
     {
-        return $this->selectById($id, '');
+        return $this->selectRoom($id, '');
     }
 
     public function findAndLock(int $id): ?Room
     {
-        return $this->selectById($id, ' FOR NO KEY UPDATE');
+        return $this->selectRoom($id, ' FOR NO KEY UPDATE');
     }
 
-    private function selectById(int $id, string $lock): ?Room
+    private function selectRoom(int $id, string $lock): ?Room
     {
         $statement = $this->connection->pdo()->prepare(
             'SELECT ' . self::COLUMNS . ' FROM rooms WHERE id = :id' . $lock,
@@ -68,7 +69,7 @@ final readonly class PdoRoomRepository implements RoomRepositoryInterface
         $statement->execute(['id' => $id]);
         $row = $statement->fetch();
 
-        return $row === false ? null : self::toRoom($row);
+        return $row === false ? null : self::mapToRoom($row);
     }
 
     public function create(string $name, int $capacity): Room
@@ -76,9 +77,9 @@ final readonly class PdoRoomRepository implements RoomRepositoryInterface
         $statement = $this->connection->pdo()->prepare(
             'INSERT INTO rooms (name, capacity) VALUES (:name, :capacity) RETURNING ' . self::COLUMNS,
         );
-        $this->executeNamed($statement, ['name' => $name, 'capacity' => $capacity]);
+        $this->executeCatchingTakenName($statement, ['name' => $name, 'capacity' => $capacity]);
 
-        return self::toRoom($statement->fetch());
+        return self::mapToRoom($statement->fetch());
     }
 
     public function update(int $id, ?string $name, ?int $capacity, ?bool $isActive): ?Room
@@ -92,29 +93,29 @@ final readonly class PdoRoomRepository implements RoomRepositoryInterface
              WHERE id = :id
              RETURNING ' . self::COLUMNS,
         );
-        $this->executeNamed($statement, [
+        $this->executeCatchingTakenName($statement, [
             'name' => $name,
             'capacity' => $capacity,
-            'is_active' => $isActive === null ? null : self::boolean($isActive),
+            'is_active' => $isActive === null ? null : self::toPostgresBoolean($isActive),
             'id' => $id,
         ]);
         $row = $statement->fetch();
 
-        return $row === false ? null : self::toRoom($row);
+        return $row === false ? null : self::mapToRoom($row);
     }
 
     /**
-     * Runs a statement that writes a room name.
-     *
      * @param array<string, int|string|null> $parameters
      */
-    private function executeNamed(PDOStatement $statement, array $parameters): void
+    private function executeCatchingTakenName(PDOStatement $statement, array $parameters): void
     {
         try {
             $statement->execute($parameters);
         } catch (PDOException $exception) {
-            // 23505 is a unique constraint violation.
-            if ($exception->getCode() === '23505' && str_contains($exception->getMessage(), 'rooms_name_key')) {
+            $isTakenName = $exception->getCode() === self::UNIQUE_VIOLATION
+                && str_contains($exception->getMessage(), 'rooms_name_key');
+
+            if ($isTakenName) {
                 throw new RoomNameTakenException('The room name is already used.', previous: $exception);
             }
 
@@ -125,12 +126,12 @@ final readonly class PdoRoomRepository implements RoomRepositoryInterface
     /**
      * PDO would send false as an empty string, which PostgreSQL rejects.
      */
-    private static function boolean(bool $value): string
+    private static function toPostgresBoolean(bool $value): string
     {
         return $value ? 'true' : 'false';
     }
 
-    private static function toRoom(mixed $row): Room
+    private static function mapToRoom(mixed $row): Room
     {
         if (
             !is_array($row)

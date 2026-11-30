@@ -6,8 +6,8 @@ namespace Roombook\Infrastructure\Database;
 
 use Closure;
 use PDOException;
-use Roombook\Application\Exception\TemporarilyUnavailableException;
-use Roombook\Application\TransactionManagerInterface;
+use Roombook\Services\Exception\TemporarilyUnavailableException;
+use Roombook\Services\TransactionManagerInterface;
 use Throwable;
 
 final readonly class PdoTransactionManager implements TransactionManagerInterface
@@ -25,20 +25,20 @@ final readonly class PdoTransactionManager implements TransactionManagerInterfac
     ) {
     }
 
-    public function run(Closure $operation): mixed
+    public function runInTransaction(Closure $operation): mixed
     {
         for ($attempt = 1;; $attempt++) {
             try {
-                return $this->attempt($operation);
+                return $this->runOnce($operation);
             } catch (PDOException $exception) {
-                $state = (string) $exception->getCode();
-                $retryable = in_array($state, self::RETRYABLE, true);
+                $sqlState = (string) $exception->getCode();
+                $isRetryable = in_array($sqlState, self::RETRYABLE, true);
 
-                if ($retryable && $attempt < self::MAX_ATTEMPTS) {
+                if ($isRetryable && $attempt < self::MAX_ATTEMPTS) {
                     continue;
                 }
 
-                if ($retryable || $state === self::LOCK_NOT_AVAILABLE) {
+                if ($isRetryable || $sqlState === self::LOCK_NOT_AVAILABLE) {
                     throw new TemporarilyUnavailableException('The transaction failed.', previous: $exception);
                 }
 
@@ -54,7 +54,7 @@ final readonly class PdoTransactionManager implements TransactionManagerInterfac
      *
      * @return T
      */
-    private function attempt(Closure $operation): mixed
+    private function runOnce(Closure $operation): mixed
     {
         $pdo = $this->connection->pdo();
         $pdo->beginTransaction();

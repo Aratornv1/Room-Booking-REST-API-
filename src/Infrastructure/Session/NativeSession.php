@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Roombook\Infrastructure\Session;
 
-use Roombook\Application\ClockInterface;
-use Roombook\Application\Session\SessionInterface;
+use Roombook\Services\ClockInterface;
+use Roombook\Services\Session\SessionInterface;
 use RuntimeException;
 
 /**
@@ -30,14 +30,14 @@ final class NativeSession implements SessionInterface
 
     public function userId(): ?int
     {
-        $userId = $this->resume() ? ($_SESSION['user_id'] ?? null) : null;
+        $userId = $this->resumeSession() ? ($_SESSION['user_id'] ?? null) : null;
 
         return is_int($userId) ? $userId : null;
     }
 
     public function csrfToken(): ?string
     {
-        $token = $this->resume() ? ($_SESSION['csrf_token'] ?? null) : null;
+        $token = $this->resumeSession() ? ($_SESSION['csrf_token'] ?? null) : null;
 
         return is_string($token) ? $token : null;
     }
@@ -50,19 +50,19 @@ final class NativeSession implements SessionInterface
             return $token;
         }
 
-        $this->start();
+        $this->startSession();
 
-        return $this->initialize();
+        return $this->resetToGuestSession();
     }
 
     public function logIn(int $userId): string
     {
-        if (!$this->resume()) {
-            $this->start();
+        if (!$this->resumeSession()) {
+            $this->startSession();
         }
 
         session_regenerate_id(true);
-        $token = $this->initialize();
+        $token = $this->resetToGuestSession();
         $_SESSION['user_id'] = $userId;
 
         return $token;
@@ -70,7 +70,7 @@ final class NativeSession implements SessionInterface
 
     public function destroy(): void
     {
-        if (!$this->resume()) {
+        if (!$this->resumeSession()) {
             return;
         }
 
@@ -80,17 +80,14 @@ final class NativeSession implements SessionInterface
         unset($_COOKIE[self::COOKIE_NAME]);
     }
 
-    /**
-     * Opens the session named by the request cookie and checks its lifetime.
-     */
-    private function resume(): bool
+    private function resumeSession(): bool
     {
         if (session_status() !== PHP_SESSION_ACTIVE) {
-            if ($this->cookie() === null) {
+            if ($this->sessionIdFromCookie() === null) {
                 return false;
             }
 
-            $this->start();
+            $this->startSession();
         }
 
         $createdAt = $_SESSION['created_at'] ?? null;
@@ -109,23 +106,20 @@ final class NativeSession implements SessionInterface
         return true;
     }
 
-    /**
-     * Returns the session ID from the cookie if it has a valid form.
-     */
-    private function cookie(): ?string
+    private function sessionIdFromCookie(): ?string
     {
         $id = $_COOKIE[self::COOKIE_NAME] ?? null;
 
         return is_string($id) && preg_match('/^[A-Za-z0-9,-]{22,128}$/D', $id) === 1 ? $id : null;
     }
 
-    private function start(): void
+    private function startSession(): void
     {
         if (session_status() === PHP_SESSION_ACTIVE) {
             return;
         }
 
-        if ($this->cookie() === null) {
+        if ($this->sessionIdFromCookie() === null) {
             // PHP would raise a warning for an ID with illegal characters.
             unset($_COOKIE[self::COOKIE_NAME]);
         }
@@ -157,10 +151,7 @@ final class NativeSession implements SessionInterface
         }
     }
 
-    /**
-     * Replaces the session data with that of a new guest session.
-     */
-    private function initialize(): string
+    private function resetToGuestSession(): string
     {
         $now = $this->clock->now()->getTimestamp();
         $token = bin2hex(random_bytes(32));

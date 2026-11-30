@@ -1,0 +1,47 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Roombook\Http;
+
+/**
+ * The route table. Every route that changes data needs the CSRF middleware, after authentication.
+ */
+final class ApiRoutes
+{
+    public static function createRouter(ControllerSet $controllers, MiddlewareSet $middleware): Router
+    {
+        $authenticate = $middleware->authenticate;
+        $csrf = $middleware->verifyCsrfToken;
+        $admin = $middleware->requireAdmin;
+
+        $auth = $controllers->auth;
+        $rooms = $controllers->rooms;
+        $bookings = $controllers->bookings;
+
+        $router = new Router();
+        $router->add('GET', '/api/csrf-token', $auth->csrfToken(...));
+        $router->add('POST', '/api/register', $auth->register(...), [$csrf]);
+        $router->add('POST', '/api/login', $auth->login(...), [$csrf]);
+        $router->add('POST', '/api/logout', $auth->logout(...), [$authenticate, $csrf]);
+
+        $router->add('GET', '/api/rooms', $rooms->list(...), [$authenticate]);
+        $router->add('POST', '/api/rooms', $rooms->create(...), [$authenticate, $csrf, $admin]);
+        $router->add('PATCH', '/api/rooms/{id}', $rooms->update(...), [$authenticate, $csrf, $admin]);
+
+        $router->add('GET', '/api/bookings', $bookings->list(...), [$authenticate]);
+        $router->add('POST', '/api/bookings', $bookings->create(...), [$authenticate, $csrf]);
+        $router->add('GET', '/api/bookings/{id}', $bookings->show(...), [$authenticate]);
+        $router->add('DELETE', '/api/bookings/{id}', $bookings->cancel(...), [$authenticate, $csrf]);
+
+        $availability = $controllers->availability->show(...);
+        $statistics = $controllers->statistics->show(...);
+        $schedule = $controllers->schedule->today(...);
+
+        $router->add('GET', '/api/rooms/{id}/availability', $availability, [$authenticate]);
+        $router->add('GET', '/api/stats/rooms', $statistics, [$authenticate, $admin]);
+        $router->add('GET', '/schedule', $schedule, [$middleware->showUnauthorizedAsHtml, $authenticate]);
+
+        return $router;
+    }
+}

@@ -6,7 +6,7 @@ namespace Roombook\Tests\Integration;
 
 use DateTimeImmutable;
 use Roombook\Infrastructure\Database\Connection;
-use Roombook\Infrastructure\Database\PdoBookingRepository;
+use Roombook\Infrastructure\Database\PdoBookingCompletion;
 
 final class CompleteBookingsTest extends DatabaseTestCase
 {
@@ -26,7 +26,7 @@ final class CompleteBookingsTest extends DatabaseTestCase
              VALUES (1, 1, 'cancelled', '2030-01-01T07:00:00Z', '2030-01-01T08:00:00Z',
                      'cancelled', now(), 1)",
         );
-        $repository = new PdoBookingRepository(new Connection(fn () => $this->pdo));
+        $repository = new PdoBookingCompletion(new Connection(fn () => $this->pdo));
         $now = new DateTimeImmutable('2030-01-01T10:00:00Z');
 
         self::assertSame(2, $repository->completeFinished($now));

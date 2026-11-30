@@ -10,7 +10,7 @@ use PDOStatement;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
-use Roombook\Application\Exception\TemporarilyUnavailableException;
+use Roombook\Services\Exception\TemporarilyUnavailableException;
 use Roombook\Infrastructure\Database\Connection;
 use Roombook\Infrastructure\Database\PdoTransactionManager;
 
@@ -20,7 +20,7 @@ final class PdoTransactionManagerTest extends TestCase
     {
         $runs = 0;
 
-        $result = $this->manager()->run(static function () use (&$runs): string {
+        $result = $this->manager()->runInTransaction(static function () use (&$runs): string {
             if (++$runs < 3) {
                 throw self::error('40P01');
             }
@@ -36,7 +36,7 @@ final class PdoTransactionManagerTest extends TestCase
         $runs = 0;
 
         try {
-            $this->manager()->run(static function () use (&$runs): never {
+            $this->manager()->runInTransaction(static function () use (&$runs): never {
                 $runs++;
 
                 throw self::error('40001');
@@ -53,7 +53,7 @@ final class PdoTransactionManagerTest extends TestCase
         $runs = 0;
 
         try {
-            $this->manager()->run(static function () use (&$runs, $state): never {
+            $this->manager()->runInTransaction(static function () use (&$runs, $state): never {
                 $runs++;
 
                 throw self::error($state);

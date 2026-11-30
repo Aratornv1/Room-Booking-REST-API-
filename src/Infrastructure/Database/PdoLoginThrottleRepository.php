@@ -5,19 +5,17 @@ declare(strict_types=1);
 namespace Roombook\Infrastructure\Database;
 
 use DateTimeImmutable;
-use Roombook\Application\Auth\LoginThrottleRepositoryInterface;
-use Roombook\Application\Auth\ThrottleState;
+use Roombook\Services\Auth\LoginThrottleRepositoryInterface;
+use Roombook\Services\Auth\ThrottleState;
 use RuntimeException;
 
 final readonly class PdoLoginThrottleRepository implements LoginThrottleRepositoryInterface
 {
-    private const string TIME_FORMAT = 'Y-m-d H:i:s.uP';
-
     public function __construct(private Connection $connection)
     {
     }
 
-    public function hit(string $keyHash, DateTimeImmutable $now, DateTimeImmutable $cutoff): ThrottleState
+    public function recordAttempt(string $keyHash, DateTimeImmutable $now, DateTimeImmutable $cutoff): ThrottleState
     {
         $statement = $this->connection->pdo()->prepare(
             'INSERT INTO login_throttles AS t (key_hash, attempts, window_started_at)
@@ -31,10 +29,10 @@ final readonly class PdoLoginThrottleRepository implements LoginThrottleReposito
         );
         $statement->execute([
             'key_hash' => $keyHash,
-            'now_insert' => $now->format(self::TIME_FORMAT),
-            'cutoff_attempts' => $cutoff->format(self::TIME_FORMAT),
-            'cutoff_window' => $cutoff->format(self::TIME_FORMAT),
-            'now_reset' => $now->format(self::TIME_FORMAT),
+            'now_insert' => PostgresTime::format($now),
+            'cutoff_attempts' => PostgresTime::format($cutoff),
+            'cutoff_window' => PostgresTime::format($cutoff),
+            'now_reset' => PostgresTime::format($now),
         ]);
 
         $row = $statement->fetch();
@@ -46,7 +44,7 @@ final readonly class PdoLoginThrottleRepository implements LoginThrottleReposito
         return new ThrottleState($row['attempts'], new DateTimeImmutable($row['window_started_at']));
     }
 
-    public function delete(string $keyHash): void
+    public function reset(string $keyHash): void
     {
         $this->connection->pdo()
             ->prepare('DELETE FROM login_throttles WHERE key_hash = :key_hash')

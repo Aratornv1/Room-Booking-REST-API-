@@ -11,9 +11,9 @@ interface RoomRepositoryInterface
      *
      * @return list<Room>
      */
-    public function find(int $minCapacity, bool $includeInactive, int $limit, int $offset): array;
+    public function findPage(int $minCapacity, bool $includeInactive, int $limit, int $offset): array;
 
-    public function count(int $minCapacity, bool $includeInactive): int;
+    public function countMatching(int $minCapacity, bool $includeInactive): int;
 
     public function findById(int $id): ?Room;
 

@@ -18,7 +18,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - php: '8.3'
+          - php: '8.5'
             postgres: '15'
           - php: '8.5'
             postgres: '18'

@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Roombook\Http;
 
-use Roombook\Infrastructure\Logging\LoggerInterface;
 use Throwable;
 
 final readonly class Application
@@ -12,7 +11,7 @@ final readonly class Application
     public function __construct(
         private Router $router,
         private ErrorHandler $errorHandler,
-        private LoggerInterface $logger,
+        private RequestLogger $requestLogger,
         private RequestContext $context,
     ) {
     }
@@ -29,21 +28,9 @@ final readonly class Application
             $response = $this->errorHandler->handle($exception, $requestId);
         }
 
-        // The query, headers and body are not logged, because they can contain private data.
-        $this->logger->info('Request handled', [
-            'request_id' => $requestId,
-            'method' => $request->method,
-            'path' => substr($request->path, 0, 200),
-            'status' => $response->status,
-            'duration_ms' => intdiv(hrtime(true) - $startedAt, 1_000_000),
-            'user_id' => $this->context->userId,
-        ]);
+        $durationMs = intdiv(hrtime(true) - $startedAt, 1_000_000);
+        $this->requestLogger->log($request, $response, $requestId, $durationMs, $this->context->userId);
 
-        return $response->withHeaders([
-            'X-Request-ID' => $requestId,
-            'X-Content-Type-Options' => 'nosniff',
-            'Content-Security-Policy' => "default-src 'self'",
-            'Cache-Control' => 'no-store',
-        ]);
+        return SecurityHeaders::apply($response->withHeaders(['X-Request-ID' => $requestId]));
     }
 }

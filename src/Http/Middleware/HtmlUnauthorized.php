@@ -8,13 +8,17 @@ use Closure;
 use Roombook\Http\Exception\HttpException;
 use Roombook\Http\Request;
 use Roombook\Http\Response;
-use Roombook\Http\View\SchedulePage;
+use Roombook\Services\Rendering\Html\UnauthorizedPageRenderer;
 
 /**
  * Shows the 401 error of a page as HTML. List it before the Authenticate middleware.
  */
-final class HtmlUnauthorized
+final readonly class HtmlUnauthorized
 {
+    public function __construct(private UnauthorizedPageRenderer $renderer)
+    {
+    }
+
     /**
      * @param Closure(Request): Response $next
      */
@@ -27,7 +31,7 @@ final class HtmlUnauthorized
                 throw $exception;
             }
 
-            return Response::html(SchedulePage::unauthorized(), 401);
+            return Response::html($this->renderer->render(), 401);
         }
     }
 }
