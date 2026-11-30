@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Roombook\Http;
 
 use JsonException;
+use Roombook\Domain\User\User;
 use Roombook\Http\Exception\HttpException;
 use stdClass;
 
@@ -29,6 +30,8 @@ final readonly class Request
         array $headers = [],
         private string $body = '',
         private array $routeParameters = [],
+        public string $remoteAddress = '',
+        public ?User $user = null,
     ) {
         $this->method = strtoupper($method);
         $this->headers = array_change_key_case($headers, CASE_LOWER);
@@ -50,6 +53,8 @@ final readonly class Request
 
         $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
         $uri = $_SERVER['REQUEST_URI'] ?? '/';
+        // Forwarding headers are not trusted, because a client can set them.
+        $remoteAddress = $_SERVER['REMOTE_ADDR'] ?? '';
 
         // One extra byte is enough to detect a body over the limit.
         $body = file_get_contents('php://input', length: self::MAX_BODY_BYTES + 1);
@@ -61,6 +66,7 @@ final readonly class Request
             $_GET,
             $headers,
             $body === false ? '' : $body,
+            remoteAddress: is_string($remoteAddress) ? $remoteAddress : '',
         );
     }
 
@@ -86,6 +92,22 @@ final readonly class Request
             $this->headers,
             $this->body,
             $routeParameters,
+            $this->remoteAddress,
+            $this->user,
+        );
+    }
+
+    public function withUser(User $user): self
+    {
+        return new self(
+            $this->method,
+            $this->path,
+            $this->query,
+            $this->headers,
+            $this->body,
+            $this->routeParameters,
+            $this->remoteAddress,
+            $user,
         );
     }
 

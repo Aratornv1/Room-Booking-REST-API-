@@ -12,7 +12,7 @@ use RuntimeException;
 final class HttpException extends RuntimeException
 {
     /**
-     * @param array<string, mixed>  $details
+     * @param array<array-key, mixed> $details
      * @param array<string, string> $headers
      */
     public function __construct(

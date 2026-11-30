@@ -1,0 +1,96 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Roombook\Infrastructure\Database;
+
+use PDOException;
+use Roombook\Domain\User\EmailTakenException;
+use Roombook\Domain\User\Role;
+use Roombook\Domain\User\User;
+use Roombook\Domain\User\UserRepositoryInterface;
+use RuntimeException;
+
+final readonly class PdoUserRepository implements UserRepositoryInterface
+{
+    private const string COLUMNS = 'id, name, email, role, password_hash';
+
+    public function __construct(private Connection $connection)
+    {
+    }
+
+    public function findById(int $id): ?User
+    {
+        $statement = $this->connection->pdo()->prepare(
+            'SELECT ' . self::COLUMNS . ' FROM users WHERE id = :id',
+        );
+        $statement->execute(['id' => $id]);
+
+        return self::toUser($statement->fetch());
+    }
+
+    public function findByEmail(string $email): ?User
+    {
+        $statement = $this->connection->pdo()->prepare(
+            'SELECT ' . self::COLUMNS . ' FROM users WHERE email = :email',
+        );
+        $statement->execute(['email' => $email]);
+
+        return self::toUser($statement->fetch());
+    }
+
+    public function create(string $name, string $email, string $passwordHash): User
+    {
+        $statement = $this->connection->pdo()->prepare(
+            'INSERT INTO users (name, email, password_hash)
+             VALUES (:name, :email, :password_hash)
+             RETURNING ' . self::COLUMNS,
+        );
+
+        try {
+            $statement->execute(['name' => $name, 'email' => $email, 'password_hash' => $passwordHash]);
+        } catch (PDOException $exception) {
+            // 23505 is a unique constraint violation.
+            if ($exception->getCode() === '23505' && str_contains($exception->getMessage(), 'users_email_key')) {
+                throw new EmailTakenException('The email is already registered.', previous: $exception);
+            }
+
+            throw $exception;
+        }
+
+        return self::toUser($statement->fetch()) ?? throw new RuntimeException('The user was not created.');
+    }
+
+    public function updatePasswordHash(int $id, string $passwordHash): void
+    {
+        $this->connection->pdo()
+            ->prepare('UPDATE users SET password_hash = :password_hash WHERE id = :id')
+            ->execute(['password_hash' => $passwordHash, 'id' => $id]);
+    }
+
+    private static function toUser(mixed $row): ?User
+    {
+        if ($row === false) {
+            return null;
+        }
+
+        if (
+            !is_array($row)
+            || !is_int($row['id'])
+            || !is_string($row['name'])
+            || !is_string($row['email'])
+            || !is_string($row['role'])
+            || !is_string($row['password_hash'])
+        ) {
+            throw new RuntimeException('Unexpected user row.');
+        }
+
+        return new User(
+            $row['id'],
+            $row['name'],
+            $row['email'],
+            Role::from($row['role']),
+            $row['password_hash'],
+        );
+    }
+}

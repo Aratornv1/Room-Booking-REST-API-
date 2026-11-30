@@ -31,7 +31,7 @@ final readonly class Response
     }
 
     /**
-     * @param array<string, mixed>  $details
+     * @param array<array-key, mixed> $details
      * @param array<string, string> $headers
      */
     public static function error(
