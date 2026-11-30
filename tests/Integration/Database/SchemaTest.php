@@ -4,42 +4,13 @@ declare(strict_types=1);
 
 namespace Roombook\Tests\Integration\Database;
 
-use PDO;
 use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
-use Roombook\Infrastructure\Config\DatabaseConfig;
-use Roombook\Infrastructure\Config\Env;
-use Roombook\Infrastructure\Database\ConnectionFactory;
-use Roombook\Infrastructure\Database\Migrator;
 use Roombook\Infrastructure\Database\Seeder;
-use RuntimeException;
+use Roombook\Tests\Integration\DatabaseTestCase;
 
-final class SchemaTest extends TestCase
+final class SchemaTest extends DatabaseTestCase
 {
-    private const string ROOT = __DIR__ . '/../../..';
-
-    private PDO $pdo;
-
-    protected function setUp(): void
-    {
-        $env = Env::load(self::ROOT . '/.env.test');
-
-        if (!isset($env['DB_NAME'])) {
-            self::markTestSkipped('The test database is not configured. See README.md.');
-        }
-
-        // These tests delete all data, so they must never run against another database.
-        if (($env['APP_ENV'] ?? '') !== 'test' || !str_ends_with($env['DB_NAME'], '_test')) {
-            throw new RuntimeException('Tests need APP_ENV=test and a database name ending with "_test".');
-        }
-
-        $this->pdo = ConnectionFactory::create(DatabaseConfig::fromEnv($env));
-        $this->pdo->exec('DROP SCHEMA IF EXISTS public CASCADE');
-        $this->pdo->exec('CREATE SCHEMA public');
-        $this->migrator()->migrate();
-    }
-
     public function testMigrationsAreAppliedOnlyOnce(): void
     {
         self::assertSame([], $this->migrator()->migrate());
@@ -142,11 +113,6 @@ final class SchemaTest extends TestCase
         $this->pdo->exec("UPDATE bookings SET status = 'cancelled'");
     }
 
-    private function migrator(): Migrator
-    {
-        return new Migrator($this->pdo, self::ROOT . '/database/migrations');
-    }
-
     private function createUserAndRoom(): void
     {
         $this->pdo->exec("INSERT INTO users (name, email, password_hash) VALUES ('A', 'a@example.com', 'x')");
@@ -165,15 +131,5 @@ final class SchemaTest extends TestCase
                 'starts_at' => '2030-01-01 ' . $start . ':00+00',
                 'ends_at' => '2030-01-01 ' . $end . ':00+00',
             ]);
-    }
-
-    private function rowCount(string $table): int
-    {
-        $statement = $this->pdo->query('SELECT COUNT(*) FROM ' . $table);
-        self::assertNotFalse($statement);
-        $count = $statement->fetchColumn();
-        self::assertIsInt($count);
-
-        return $count;
     }
 }

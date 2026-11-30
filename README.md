@@ -2,7 +2,7 @@
 
 A REST API for booking meeting rooms, written in plain PHP without frameworks or an ORM.
 
-> **Status:** in early development. The HTTP skeleton (router, request, response and error handling) is in place. No API endpoints are implemented yet.
+> **Status:** in early development. Registration, login, logout, sessions, CSRF protection and login rate limiting work. Rooms, bookings, statistics and the schedule page are not implemented yet.
 
 ## Goal
 
@@ -86,15 +86,73 @@ An exclusion constraint rejects overlapping active bookings of one room. Check c
 composer serve
 ```
 
-The development server listens on `http://localhost:8000`. It does not read `.env` yet. Until endpoints are added, every route returns `404`:
+The development server listens on `http://localhost:8000`. It is for local development only. Session files are stored in `var/sessions/`, or in `SESSION_PATH` if it is set. This directory must be writable and private to the application user.
+
+The session cookie is `Secure`. Use HTTPS outside local development. Clients differ in whether they send such a cookie to `http://localhost`.
+
+## API
+
+Requests with a body are JSON objects with `Content-Type: application/json`. Every `POST` request needs the session cookie and the `X-CSRF-Token` header.
+
+| Method and path | Access | Success | Errors |
+|---|---|---|---|
+| `GET /api/csrf-token` | anyone | 200 | |
+| `POST /api/register` | guest | 201 | 400, 403, 409, 413, 415, 422 |
+| `POST /api/login` | guest | 200 | 400, 401, 403, 413, 415, 422, 429 |
+| `POST /api/logout` | authenticated | 204 | 401, 403 |
+
+Any endpoint can also return `500`. Unknown routes return `404`, and a wrong method returns `405`.
+
+### Example
 
 ```bash
-curl -i http://localhost:8000/api/rooms
+# 1. Get a token. curl stores the session cookie in cookies.txt.
+curl -c cookies.txt -b cookies.txt http://localhost:8000/api/csrf-token
+# {"data":{"csrf_token":"<token>"}}
+
+# 2. Register. The response status is 201.
+curl -c cookies.txt -b cookies.txt http://localhost:8000/api/register \
+  -H 'Content-Type: application/json' -H 'X-CSRF-Token: <token>' \
+  -d '{"name":"Carol","email":"carol@example.com","password":"correct horse battery"}'
+# {"data":{"id":4,"name":"Carol","email":"carol@example.com","role":"user"}}
+
+# 3. Log in. The session ID and the token change.
+curl -c cookies.txt -b cookies.txt http://localhost:8000/api/login \
+  -H 'Content-Type: application/json' -H 'X-CSRF-Token: <token>' \
+  -d '{"email":"carol@example.com","password":"correct horse battery"}'
+# {"data":{"user":{"id":4,"name":"Carol","role":"user"},"csrf_token":"<new token>"}}
+
+# 4. Log out with the new token. The response status is 204.
+curl -c cookies.txt -b cookies.txt -X POST http://localhost:8000/api/logout \
+  -H 'X-CSRF-Token: <new token>'
 ```
 
+`cookies.txt` contains a session ID. Delete it after use.
+
+Errors have one format:
+
 ```json
-{"error":{"code":"route_not_found","message":"The route was not found.","details":{}}}
+{"error":{"code":"csrf_token_invalid","message":"The CSRF token is missing or invalid.","details":{}}}
 ```
+
+Registration rules: a name of 1 to 100 characters, a valid email of at most 254 characters, and a password of at least 10 characters and at most 72 bytes. Other fields, such as `role`, are rejected.
+
+## Security
+
+| Measure | Why |
+|---|---|
+| Prepared statements for all values | Input never becomes SQL |
+| `password_hash()` and `password_verify()` | Plain passwords are never stored |
+| `HttpOnly`, `Secure`, `SameSite=Lax` session cookie, strict mode | Limits theft and cross-site use of the session |
+| New session ID after login | Prevents session fixation |
+| Sessions end after 30 idle minutes or 8 hours | Limits the use of a stolen session |
+| CSRF token on every request that changes data, also login | Other sites cannot act for the user |
+| 5 login attempts per email and IP, 20 per IP, in 15 minutes; successful logins count toward the IP limit | Slows password guessing, also with parallel requests |
+| Unknown fields are rejected | A client cannot set protected values |
+| Same login error for a wrong password and an unknown email | Login does not show which accounts exist |
+| Internal errors are hidden from clients | No internal details leak |
+
+Registration does show that an email is taken. Hiding this would need email verification.
 
 ## Tests and Code Quality
 
@@ -105,7 +163,7 @@ composer analyse   # PHPStan
 composer check     # all of the above
 ```
 
-Integration tests need a separate database. They **delete all its data**. Create the file `.env.test`, which Git ignores:
+Integration tests need the `curl` and `posix` PHP extensions, Linux and a separate database. They start a local PHP server. They **delete all its data**. Create the file `.env.test`, which Git ignores:
 
 ```bash
 (umask 077; sed -e 's/^APP_ENV=.*/APP_ENV=test/' -e 's/^DB_NAME=.*/DB_NAME=roombook_test/' .env > .env.test)

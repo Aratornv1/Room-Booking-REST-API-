@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "b54d2cf95577fb1ae71f570d3762c287",
+    "content-hash": "ba9ca6378058a9fc94f43f8ecc7b12bc",
     "packages": [],
     "packages-dev": [
         {
@@ -1885,7 +1885,10 @@
         "ext-pdo": "*",
         "ext-pdo_pgsql": "*"
     },
-    "platform-dev": {},
+    "platform-dev": {
+        "ext-curl": "*",
+        "ext-posix": "*"
+    },
     "platform-overrides": {
         "php": "8.3.0"
     },
