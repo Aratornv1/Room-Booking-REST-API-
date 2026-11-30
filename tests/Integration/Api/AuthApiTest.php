@@ -334,7 +334,8 @@ final class AuthApiTest extends ApiTestCase
         self::assertSame(500, $response->status);
         self::assertStringNotContainsString('login_throttles', $response->body);
         $log = $this->serverLog();
-        self::assertStringContainsString((string) $response->header('X-Request-ID'), $log);
+        // Both the error and the access entry have the request ID.
+        self::assertSame(2, substr_count($log, (string) $response->header('X-Request-ID')), $log);
         self::assertStringNotContainsString('secret-password-value', $log);
         self::assertStringNotContainsString($token, $log);
         self::assertStringNotContainsString((string) $client->sessionId, $log);

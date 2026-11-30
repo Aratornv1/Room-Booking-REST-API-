@@ -47,6 +47,8 @@ abstract class ApiTestCase extends DatabaseTestCase
 
         @rmdir(self::$directory . '/sessions');
         @unlink(self::$directory . '/server.log');
+        @unlink(self::$directory . '/log/app.log');
+        @rmdir(self::$directory . '/log');
         @rmdir(self::$directory);
     }
 
@@ -119,9 +121,15 @@ abstract class ApiTestCase extends DatabaseTestCase
         return $client;
     }
 
+    /**
+     * Returns the output of the servers and the application log.
+     */
     protected function serverLog(): string
     {
-        return (string) file_get_contents(self::$directory . '/server.log');
+        $log = (string) file_get_contents(self::$directory . '/server.log');
+        $applicationLog = self::$directory . '/log/app.log';
+
+        return $log . (is_file($applicationLog) ? (string) file_get_contents($applicationLog) : '');
     }
 
     private static function startServers(): void
@@ -148,7 +156,10 @@ abstract class ApiTestCase extends DatabaseTestCase
         $root = (string) realpath(self::ROOT);
         $log = ['file', self::$directory . '/server.log', 'a'];
         // Real variables take precedence over .env, so the server uses the test database.
-        $environment = array_merge(self::testEnv(), ['SESSION_PATH' => self::$directory . '/sessions']);
+        $environment = array_merge(self::testEnv(), [
+            'SESSION_PATH' => self::$directory . '/sessions',
+            'LOG_PATH' => self::$directory . '/log/app.log',
+        ]);
         unset($environment['PHP_CLI_SERVER_WORKERS']);
 
         $server = proc_open(

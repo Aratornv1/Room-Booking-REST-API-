@@ -354,6 +354,8 @@ GROUP BY r.id, r.name
 ORDER BY r.name, r.id;
 ```
 
+The implementation also adds `b.starts_at > period_start - 4 hours` so that the index can skip old bookings (see `explain.md`).
+
 The `FILTER` clause is required. `LEAST` and `GREATEST` ignore `NULL`, so without it a room with no bookings would be reported as booked for the whole period.
 
 #### Schedule page

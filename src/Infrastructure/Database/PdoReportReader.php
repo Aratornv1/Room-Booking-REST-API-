@@ -11,6 +11,7 @@ use Roombook\Application\Schedule\ScheduleEntry;
 use Roombook\Application\Schedule\ScheduleReaderInterface;
 use Roombook\Application\Statistics\RoomStatistics;
 use Roombook\Application\Statistics\StatisticsReaderInterface;
+use Roombook\Domain\Booking\TimeSlot;
 use Roombook\Domain\Time\TimeRange;
 use RuntimeException;
 
@@ -62,7 +63,8 @@ final readonly class PdoReportReader implements
         $statement = $this->connection->pdo()->prepare(
             "WITH period AS (
                  SELECT CAST(:period_start AS timestamptz) AS period_start,
-                        CAST(:period_end AS timestamptz) AS period_end
+                        CAST(:period_end AS timestamptz) AS period_end,
+                        CAST(:earliest_start AS timestamptz) AS earliest_start
              )
              SELECT r.id, r.name,
                     COUNT(b.id) AS bookings_count,
@@ -74,6 +76,7 @@ final readonly class PdoReportReader implements
              LEFT JOIN bookings b
                     ON b.room_id = r.id
                    AND b.status IN ('active', 'completed')
+                   AND b.starts_at > p.earliest_start
                    AND b.starts_at < p.period_end
                    AND b.ends_at > p.period_start
              GROUP BY r.id, r.name
@@ -82,6 +85,7 @@ final readonly class PdoReportReader implements
         $statement->execute([
             'period_start' => $period->start->format(self::TIME_FORMAT),
             'period_end' => $period->end->format(self::TIME_FORMAT),
+            'earliest_start' => self::earliestStart($period),
         ]);
 
         $result = [];
@@ -117,6 +121,7 @@ final readonly class PdoReportReader implements
              LEFT JOIN bookings b
                     ON b.room_id = r.id
                    AND b.status <> 'cancelled'
+                   AND b.starts_at > :earliest_start
                    AND b.starts_at < :period_end
                    AND b.ends_at > :period_start
              LEFT JOIN users u ON u.id = b.user_id
@@ -126,6 +131,7 @@ final readonly class PdoReportReader implements
         $statement->execute([
             'period_start' => $period->start->format(self::TIME_FORMAT),
             'period_end' => $period->end->format(self::TIME_FORMAT),
+            'earliest_start' => self::earliestStart($period),
         ]);
 
         $names = [];
@@ -164,5 +170,14 @@ final readonly class PdoReportReader implements
         }
 
         return $schedule;
+    }
+
+    /**
+     * A booking that overlaps the period cannot start earlier than the longest booking before it.
+     * The database enforces that length. This bound lets the index on starts_at skip old rows.
+     */
+    private static function earliestStart(TimeRange $period): string
+    {
+        return $period->start->modify('-' . TimeSlot::MAX_MINUTES . ' minutes')->format(self::TIME_FORMAT);
     }
 }
