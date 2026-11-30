@@ -159,7 +159,13 @@ Registration rules: a name of 1 to 100 characters, a valid email of at most 254 
 {"data":{"id":1,"name":"Blue","capacity":8,"is_active":true}}
 ```
 
-`PATCH /api/rooms/{id}` takes at least one of `name`, `capacity` and `is_active`, for example `{"is_active":false}`, and returns 200 with the room. Names are unique and have 1 to 100 characters. The capacity is from 1 to 500. Rooms are disabled, never deleted. Disabling a room or reducing its capacity does not change existing bookings.
+`PATCH /api/rooms/{id}` takes at least one of `name`, `capacity` and `is_active`, for example `{"is_active":false}`, and returns 200 with the room:
+
+```json
+{"data":{"id":1,"name":"Blue","capacity":8,"is_active":false}}
+```
+
+Names are unique and have 1 to 100 characters. The capacity is from 1 to 500. Rooms are disabled, never deleted. Disabling a room or reducing its capacity does not change existing bookings.
 
 ### Bookings
 

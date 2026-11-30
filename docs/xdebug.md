@@ -12,8 +12,10 @@ Install the extension, for example with `sudo apt install php-xdebug` on Ubuntu.
 4. Start the server with debugging:
 
    ```bash
-   XDEBUG_MODE=debug XDEBUG_SESSION=1 composer serve
+   XDEBUG_MODE=debug XDEBUG_SESSION=1 php -S localhost:8000 public/index.php
    ```
+
+   This starts the same server as `composer serve`, but without Composer. With `composer serve`, Composer is a PHP script too, and PhpStorm can pause inside it before the server starts.
 
 5. Send a request, for example with the `curl` commands in the README. PhpStorm stops at the breakpoint. Accept the incoming connection and map the files if it asks.
 
