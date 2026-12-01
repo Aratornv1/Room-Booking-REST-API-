@@ -17,7 +17,8 @@ final readonly class PdoBookingCompletion implements BookingCompletionInterface
     {
         $statement = $this->connection->pdo()->prepare(
             'UPDATE bookings SET completed_at = :completed_at
-             WHERE cancelled_at IS NULL AND completed_at IS NULL AND ends_at <= :now',
+             WHERE activated_at IS NOT NULL AND cancelled_at IS NULL AND completed_at IS NULL
+               AND ends_at <= :now',
         );
         $statement->execute([
             'completed_at' => PostgresTime::format($now),

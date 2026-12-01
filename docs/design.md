@@ -4,7 +4,7 @@ This document was written before the code and is updated when the implementation
 
 ## 1. Overview
 
-roombook is a REST API for booking meeting rooms, written in plain PHP without frameworks or an ORM. The central guarantee is that active bookings of one room never overlap and that a user never has more than 3 future active bookings, including under simultaneous requests.
+roombook is a REST API for booking meeting rooms, written in plain PHP without frameworks or an ORM. The central guarantee is that active bookings of one room never overlap and that a user never has more than 3 future active bookings, including under simultaneous requests. A booking of a paid room is `pending` until its payment succeeds, and counts as active for both rules.
 
 **Stack:** PHP ^8.5, PostgreSQL 15+ through PDO, native PHP sessions, Composer with PSR-4. Development tools: PHPUnit, PHPStan, PHP_CodeSniffer.
 
@@ -20,7 +20,7 @@ src/Infrastructure/  PDO repositories and readers, migrations runner, sessions, 
 src/Http/            Request, Response, Router, middleware, controllers, error handling
 src/Factory/         Builds the application and the controllers; connects the layers
 database/            migrations/, seeds/
-bin/                 migrate, create-admin, complete-bookings, prune-login-throttles
+bin/                 migrate, create-admin, complete-bookings, reconcile-payments, prune-login-throttles
 tests/               Unit/, Integration/
 ```
 
@@ -35,6 +35,7 @@ Each class has one responsibility, so it has one reason to change.
 | `Auth/`, `Booking/`, `Room/`, `Availability/`, `Statistics/`, `Schedule/` | One service for each job, for example `BookingCreationService`, `BookingReadService` and `BookingCancellationService`; the booking rules; DTOs and the interfaces they need |
 | `Validation/` | One validator for each kind of input. Validators return DTOs or value objects, or throw `ValidationException`. They know nothing about HTTP |
 | `Rendering/` | Presenters that build the data of a response, and in `Html/` the page renderers and escaping |
+| `Payment/` | The payment gateway and store interfaces, and the services that settle and reconcile payments |
 | `Session/`, `Logging/` | Interfaces that `Infrastructure` implements |
 
 A controller only connects these parts: it validates the input, calls a service and renders the result. `ErrorHandler` asks `ExceptionMapper` for the status code of an error and `UnhandledExceptionLogger` to record an unexpected one.
@@ -44,7 +45,7 @@ A controller only connects these parts: it validates the input, calls a service 
 | Type | Kind | Notes |
 |---|---|---|
 | `Role` | enum | `user`, `admin` |
-| `BookingStatus` | enum | `active`, `cancelled`, `completed`; not stored, `Booking::status()` derives it from the times |
+| `BookingStatus` | enum | `pending`, `active`, `cancelled`, `completed`, `payment_failed`; not stored, `Booking::status()` derives it from the times |
 | `TimeSlot` | readonly value object | A valid booking interval |
 | `TimeRange` | readonly value object | Any interval with `end > start`; used for free slots, the schedule day and the statistics period |
 | `BookingPolicy` | service in `Services/Booking/` | Rules that need context: start in the future and at most 90 days ahead, capacity, booking limit |
@@ -84,6 +85,8 @@ CREATE TABLE rooms (
     name       VARCHAR(100) NOT NULL UNIQUE,
     capacity   INTEGER      NOT NULL CHECK (capacity BETWEEN 1 AND 500),
     is_active  BOOLEAN      NOT NULL DEFAULT TRUE,
+    price_per_hour_cents INTEGER NOT NULL DEFAULT 0
+               CHECK (price_per_hour_cents BETWEEN 0 AND 10000000),
     created_at TIMESTAMPTZ  NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ  NOT NULL DEFAULT now()
 );
@@ -96,10 +99,14 @@ CREATE TABLE bookings (
     starts_at    TIMESTAMPTZ  NOT NULL,
     ends_at      TIMESTAMPTZ  NOT NULL,
     created_at   TIMESTAMPTZ  NOT NULL DEFAULT now(),
-    activated_at TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    activated_at TIMESTAMPTZ  DEFAULT now(),
     cancelled_at TIMESTAMPTZ,
     cancelled_by BIGINT       REFERENCES users (id) ON DELETE RESTRICT,
     completed_at TIMESTAMPTZ,
+    amount_cents      INTEGER     NOT NULL DEFAULT 0,
+    payment_key       VARCHAR(32) UNIQUE,
+    payment_failed_at TIMESTAMPTZ,
+    refunded_at       TIMESTAMPTZ,
 
     CONSTRAINT bookings_duration CHECK (
         ends_at - starts_at BETWEEN INTERVAL '15 minutes' AND INTERVAL '4 hours'
@@ -108,12 +115,24 @@ CREATE TABLE bookings (
         (cancelled_at IS NULL) = (cancelled_by IS NULL)
     ),
     CONSTRAINT bookings_one_final_state CHECK (
-        cancelled_at IS NULL OR completed_at IS NULL
+        num_nonnulls(cancelled_at, completed_at, payment_failed_at) <= 1
+    ),
+    CONSTRAINT bookings_amount CHECK (amount_cents >= 0),
+    CONSTRAINT bookings_payment_key CHECK ((amount_cents > 0) = (payment_key IS NOT NULL)),
+    CONSTRAINT bookings_activation CHECK (
+        activated_at IS NOT NULL
+        OR (amount_cents > 0 AND cancelled_at IS NULL AND completed_at IS NULL)
+    ),
+    CONSTRAINT bookings_payment_failure CHECK (
+        payment_failed_at IS NULL OR activated_at IS NULL
+    ),
+    CONSTRAINT bookings_refund CHECK (
+        refunded_at IS NULL OR (cancelled_at IS NOT NULL AND amount_cents > 0)
     ),
     CONSTRAINT bookings_no_overlap EXCLUDE USING gist (
         room_id WITH =,
         tstzrange(starts_at, ends_at, '[)') WITH &&
-    ) WHERE (cancelled_at IS NULL AND completed_at IS NULL)
+    ) WHERE (cancelled_at IS NULL AND completed_at IS NULL AND payment_failed_at IS NULL)
 );
 
 CREATE TABLE booking_attendees (
@@ -133,13 +152,15 @@ The trigger `bookings_future_limit` is added by a later migration and is describ
 
 **Booking state.** The state is a set of times, not a status column:
 
-| State | `activated_at` | `cancelled_at`, `cancelled_by` | `completed_at` |
-|---|---|---|---|
-| active | set | empty | empty |
-| cancelled | set | set | empty |
-| completed | set | empty | set |
+| State | `activated_at` | `cancelled_at`, `cancelled_by` | `completed_at` | `payment_failed_at` |
+|---|---|---|---|---|
+| pending | empty | empty | empty | empty |
+| active | set | empty | empty | empty |
+| cancelled | set | set | empty | empty |
+| completed | set | empty | set | empty |
+| payment_failed | empty | empty | empty | set |
 
-A time answers both whether and when a change happened, so a status column beside it would repeat the information and could disagree with it. In the documents below, an *active* booking is one with `cancelled_at IS NULL AND completed_at IS NULL`. `activated_at` is stored apart from `created_at`, because the two moments can differ. Migration `0006` made this change, filled `activated_at` of earlier bookings from `created_at` and gave earlier completed bookings the end of the meeting as `completed_at`. The table above shows the schema after that migration.
+A time answers both whether and when a change happened, so a status column beside it would repeat the information and could disagree with it. In the documents below, an *active* booking has `activated_at` set and no later time. A booking *holds its time* while `cancelled_at`, `completed_at` and `payment_failed_at` are empty: it is active or pending. `activated_at` is stored apart from `created_at`, because the two moments can differ. Migration `0006` made this change, filled `activated_at` of earlier bookings from `created_at` and gave earlier completed bookings the end of the meeting as `completed_at`. Migration `0007` added the payments. The schema above is the result of both.
 
 The migration runner also owns `schema_migrations (version VARCHAR(255) PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL)`.
 
@@ -147,10 +168,12 @@ The migration runner also owns `schema_migrations (version VARCHAR(255) PRIMARY 
 
 | Index | Supports |
 |---|---|
-| `bookings_no_overlap` (GiST, created by the constraint) | Overlap protection; room availability when the query uses the same range expression and the condition for an active booking |
+| `bookings_no_overlap` (GiST, created by the constraint) | Overlap protection; room availability when the query uses the same range expression and the condition for a held time |
 | `bookings (user_id, starts_at)` | Own bookings list; future booking count |
 | `bookings (starts_at)` | Admin list; today's schedule; statistics |
-| `bookings (ends_at) WHERE cancelled_at IS NULL AND completed_at IS NULL` | `bin/complete-bookings` |
+| `bookings (ends_at) WHERE activated_at IS NOT NULL AND cancelled_at IS NULL AND completed_at IS NULL` | `bin/complete-bookings` |
+| `bookings (created_at) WHERE activated_at IS NULL AND payment_failed_at IS NULL` | Pending bookings in `bin/reconcile-payments` |
+| `bookings (id) WHERE cancelled_at IS NOT NULL AND amount_cents > 0 AND refunded_at IS NULL` | Open refunds in `bin/reconcile-payments` |
 
 Primary keys and unique constraints create their own indexes. Main queries are checked with `EXPLAIN (ANALYZE, BUFFERS)` on seed data. On very small tables PostgreSQL may correctly prefer a sequential scan.
 
@@ -225,6 +248,7 @@ The body must be a JSON object.
 | 400 | `invalid_json` | Malformed JSON or not an object |
 | 401 | `unauthenticated` | No valid session |
 | 401 | `invalid_credentials` | Wrong email or password (same message for both) |
+| 402 | `payment_declined` | The charge was declined; `details.booking_id` names the failed booking |
 | 403 | `csrf_token_invalid` | CSRF token missing or wrong |
 | 403 | `forbidden` | The role does not allow this action |
 | 404 | `route_not_found` | Unknown route |
@@ -241,6 +265,7 @@ The body must be a JSON object.
 | 422 | `room_capacity_exceeded` | Too many attendees |
 | 429 | `too_many_login_attempts` | Rate limit; includes `Retry-After` |
 | 500 | `internal_error` | Unexpected error; no internal details |
+| 503 | `payment_unavailable` | No payment provider is configured |
 | 503 | `temporarily_unavailable` | Lock timeout or repeated transaction conflict; includes `Retry-After` |
 
 **Ownership:** when a user requests another user's booking, the API returns `404 booking_not_found`, so it does not reveal that the booking exists. `403` is used for admin-only endpoints.
@@ -259,7 +284,7 @@ Any endpoint can also return `500`. The common routing, body and CSRF errors fro
 | `POST /api/rooms` | admin | 201 + `Location` | 401, 403, 409 `room_name_taken`, 422 |
 | `PATCH /api/rooms/{id}` | admin | 200 | 401, 403, 404, 409 `room_name_taken`, 422, 503 |
 | `GET /api/rooms/{id}/availability?date=` | authenticated | 200 | 401, 404, 422 |
-| `POST /api/bookings` | authenticated | 201 + `Location` | 401, 404 `room_not_found`, 409 `booking_overlap` / `booking_limit_reached` / `room_disabled`, 422, 503 |
+| `POST /api/bookings` | authenticated | 201 or 202 + `Location` | 401, 402 `payment_declined`, 404 `room_not_found`, 409 `booking_overlap` / `booking_limit_reached` / `room_disabled`, 422, 503 |
 | `GET /api/bookings` | authenticated | 200 | 401, 422 |
 | `GET /api/bookings/{id}` | owner or admin | 200 | 401, 404 |
 | `DELETE /api/bookings/{id}` | owner or admin | 204 | 401, 404, 409 `booking_not_cancellable` |
@@ -297,13 +322,13 @@ POST /api/login
 `GET /api/rooms?min_capacity=6&page=1&per_page=20` returns rooms ordered by name, then ID. Users see only active rooms. Admins see all rooms.
 
 ```json
-{"data": [{"id": 1, "name": "Blue", "capacity": 8, "is_active": true}],
+{"data": [{"id": 1, "name": "Blue", "capacity": 8, "is_active": true, "price_per_hour_cents": 0}],
  "meta": {"page": 1, "per_page": 20, "total": 1}}
 ```
 
-`POST /api/rooms` takes `name` (1 to 100 characters) and `capacity` (integer, 1 to 500) and returns `201` with the room.
+`POST /api/rooms` takes `name` (1 to 100 characters), `capacity` (integer, 1 to 500) and optionally `price_per_hour_cents` (integer, 0 to 10000000, default 0 for a free room) and returns `201` with the room.
 
-`PATCH /api/rooms/{id}` takes at least one of `name`, `capacity` and `is_active`, and returns `200` with the room. Disabling a room or reducing its capacity does **not** change existing bookings. It affects new bookings only. Rooms are never deleted.
+`PATCH /api/rooms/{id}` takes at least one of `name`, `capacity`, `is_active` and `price_per_hour_cents`, and returns `200` with the room. Disabling a room, reducing its capacity or changing its price does **not** change existing bookings. It affects new bookings only. Rooms are never deleted.
 
 #### Availability
 
@@ -335,13 +360,14 @@ POST /api/bookings
 
 201
 {"data": {"id": 17, "title": "Sprint planning", "status": "active",
-          "activated_at": "2026-11-20T09:15:00Z", "cancelled_at": null, "completed_at": null,
+          "amount_cents": 0, "activated_at": "2026-11-20T09:15:00Z", "cancelled_at": null,
+          "completed_at": null, "payment_failed_at": null, "refunded_at": null,
           "starts_at": "2026-12-01T10:00:00Z", "ends_at": "2026-12-01T11:00:00Z",
           "room": {"id": 1, "name": "Blue"}, "owner_id": 5,
           "attendees": ["bob@example.com", "carol@example.com"]}}
 ```
 
-The owner is always the authenticated user. Title: 1 to 200 characters. `attendees` is required, may be empty, and has at most 499 items. Invalid duration, or a start time that is not in the future or is more than 90 days ahead, returns `422 validation_failed`.
+The owner is always the authenticated user. A paid room also needs `payment_token`, 1 to 200 characters (section 5.7). Title: 1 to 200 characters. `attendees` is required, may be empty, and has at most 499 items. Invalid duration, or a start time that is not in the future or is more than 90 days ahead, returns `422 validation_failed`.
 
 `GET /api/bookings` is paginated, ordered by `starts_at` descending, then ID. It includes all statuses and accepts an optional `status` filter. Users get their own bookings and admins get all bookings. The query first selects one page of booking IDs and then joins rooms and attendees. Applying `LIMIT` directly to the joined rows would count attendees instead of bookings.
 
@@ -350,7 +376,8 @@ The owner is always the authenticated user. Title: 1 to 200 characters. `attende
 ```sql
 UPDATE bookings
 SET cancelled_at = :cancelled_at, cancelled_by = :cancelled_by
-WHERE id = :id AND cancelled_at IS NULL AND completed_at IS NULL AND starts_at > :now;
+WHERE id = :id AND activated_at IS NOT NULL AND cancelled_at IS NULL AND completed_at IS NULL
+  AND starts_at > :now;
 ```
 
 The service first loads the booking and checks ownership. If the update then changes no row, the result is `409 booking_not_cancellable`.
@@ -359,7 +386,7 @@ The service first loads the booking and checks ownership. If the update then cha
 
 `GET /api/stats/rooms?from=2026-12-01T00:00:00Z&to=2027-01-01T00:00:00Z`
 
-Both parameters are required, `to` must be after `from`, and the period is at most 366 days. The query counts `active` and `completed` bookings that overlap `[from, to)`. Cancelled bookings are excluded. Booked hours are clipped to the period. Future active bookings inside the period are included.
+Both parameters are required, `to` must be after `from`, and the period is at most 366 days. The query counts `active` and `completed` bookings that overlap `[from, to)`. Pending, cancelled and failed bookings are excluded. Booked hours are clipped to the period. Future active bookings inside the period are included.
 
 ```json
 {"data": [{"room_id": 1, "room_name": "Blue", "bookings_count": 12, "booked_hours": 18.5}]}
@@ -379,6 +406,7 @@ FROM rooms r
 CROSS JOIN period p
 LEFT JOIN bookings b
        ON b.room_id = r.id
+      AND b.activated_at IS NOT NULL
       AND b.cancelled_at IS NULL
       AND b.starts_at < p.period_end
       AND b.ends_at > p.period_start
@@ -392,7 +420,7 @@ The `FILTER` clause is required. `LEAST` and `GREATEST` ignore `NULL`, so withou
 
 #### Schedule page
 
-`GET /schedule` is server-rendered HTML that shows today's non-cancelled bookings, grouped by active rooms and rooms that have bookings today. "Today" uses `APP_TIMEZONE`. Every authenticated user sees the room name and booked time. Titles and owner names are shown only to the owner and admins, which keeps the rule that users cannot read other users' bookings. All output is escaped with `htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')`.
+`GET /schedule` is server-rendered HTML that shows today's active and completed bookings, grouped by active rooms and rooms that have bookings today. "Today" uses `APP_TIMEZONE`. Every authenticated user sees the room name and booked time. Titles and owner names are shown only to the owner and admins, which keeps the rule that users cannot read other users' bookings. All output is escaped with `htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')`.
 
 ## 5. Concurrency Solution
 
@@ -404,12 +432,12 @@ There are two separate invariants, and each needs its own protection.
 
 ### 5.2 No overlap: exclusion constraint
 
-`bookings_no_overlap` forbids two rows with the same `room_id` and overlapping ranges when both are `active`.
+`bookings_no_overlap` forbids two rows with the same `room_id` and overlapping ranges when both hold their time: active or pending.
 
 - The database enforces it for every writer, whatever the application code does.
 - If two transactions insert conflicting rows, the second waits for the first. If the first commits, the second fails with SQLSTATE `23P01`. If the first rolls back, the second continues.
 - Half-open ranges `[)` allow 10:00-11:00 and 11:00-12:00.
-- Cancelled bookings are outside the `WHERE` condition, so cancelling frees the slot.
+- Cancelled and failed bookings are outside the `WHERE` condition, so cancelling or a declined payment frees the slot.
 
 The repository converts a `23P01` error from this constraint into `BookingOverlapException`, which becomes `409 booking_overlap`. There is no separate overlap `SELECT` before the insert.
 
@@ -428,9 +456,10 @@ SET LOCAL lock_timeout = '5s';
    1 + attendees <= capacity
 5. SELECT COUNT(*) FROM bookings
    WHERE user_id = :user_id AND cancelled_at IS NULL AND completed_at IS NULL
-     AND starts_at > :now;
+     AND payment_failed_at IS NULL AND starts_at > :now;
    If the count is 3 or more, fail with booking_limit_reached.
-6. INSERT INTO bookings ...;  -- the exclusion constraint checks overlap
+6. INSERT INTO bookings ...;  -- the exclusion constraint checks overlap;
+                              -- a paid booking is stored as pending
 7. INSERT INTO booking_attendees ...;
 
 COMMIT;
@@ -445,7 +474,7 @@ Any failure rolls back the whole transaction.
 - **The room lock is not the overlap protection.** The exclusion constraint is, also for code that does not take the lock.
 - **Lock order:** user first, then room. A room update locks only the room. It runs in the same kind of transaction as a booking, so section 5.4 applies to it too.
 
-A "future active booking" is an active one with `starts_at > now`. A meeting in progress does not count. The limit applies to admins too.
+A "future active booking" is one that holds its time and has `starts_at > now`, so a pending one counts. A meeting in progress does not count. The limit applies to admins too.
 
 **Rule for new code:** every operation that can increase a user's number of future active bookings must take the same user lock. Today only booking creation can do that.
 
@@ -485,6 +514,34 @@ The retry stays as a safety net. The application runs the **whole** transaction 
 - Overlap test: exactly one `201`, one `409 booking_overlap`, and one row.
 - Limit test: a user with 2 future bookings sends two requests; exactly one `201`, one `409 booking_limit_reached`, and 3 rows.
 - A further test repeats an uncontrolled race of 4 requests 15 times.
+
+### 5.7 Payments
+
+The charge is a call to another system, so no database transaction can cover it. It runs between two transactions:
+
+```
+1. Transaction (section 5.3): check the rules, insert the booking as pending. COMMIT.
+2. Charge with the payment key. No transaction, no lock.
+3. One conditional update:  paid      -> activated_at
+                            declined  -> payment_failed_at, response 402
+                            no answer -> nothing, response 202
+```
+
+Why the charge is outside the transaction:
+
+- A rollback cannot return money.
+- The transaction runs again after a deadlock, which would charge again.
+- Other requests for the room would wait for the payment provider and get `503` after the lock timeout.
+
+The pending booking holds the time during the charge. The exclusion constraint rejects every other booking for that time **before** its charge, so only one person pays for a time. A declined payment frees the time, and the failed row stays in the history.
+
+**Failures between the steps.** If the answer is lost, the process stops or the update fails, the booking stays pending. The money may be taken, so the application must not free the time by itself. `bin/reconcile-payments` calls `PaymentGatewayInterface::finalize` for pending bookings older than 120 seconds. It returns the final result, and for an unknown key it first blocks the key, so a charge that is still on its way is refused. Without that, a late charge could take money for a time that already belongs to somebody else. If the provider cannot be reached, the booking stays pending.
+
+Updates of the payment state change a row only while it is still in the earlier state, so a request and the script can record the same result at the same time.
+
+**Refunds.** Cancellation first commits `cancelled_at`, which frees the time, and then asks for a full refund. `refunded_at` is set after the confirmation. Cancelled paid bookings without it are open refunds, which the script repeats. The provider returns the money of a key only once. A pending booking cannot be cancelled, so a cancellation never races with a charge.
+
+**Provider.** The application depends on `PaymentGatewayInterface`: `isAvailable`, `charge`, `finalize` and `refund`, all safe to repeat with the same key. A real provider must support these, including the blocking of a key or an equal cancellation of a payment. There is no real provider yet. `SimulatedPaymentGateway` serves `APP_ENV` `dev` and `test` and keeps its records in a file; `PaymentGatewayFactory` gives every other environment `UnavailablePaymentGateway`, which rejects paid bookings with `503` before anything is stored. The card is represented by a token. Card numbers never reach the application, and the token is neither stored nor logged.
 
 ## 6. Security
 
@@ -555,23 +612,26 @@ A request without a valid session can create a session file. `GET /api/csrf-toke
 
 ```sql
 UPDATE bookings SET completed_at = :completed_at
-WHERE cancelled_at IS NULL AND completed_at IS NULL AND ends_at <= :now;
+WHERE activated_at IS NOT NULL AND cancelled_at IS NULL AND completed_at IS NULL
+  AND ends_at <= :now;
 ```
 
 Cron runs it every 5 minutes. A finished booking can therefore stay `active` for a short time. This does not affect the limit or new bookings, because both consider only future times.
+
+`bin/reconcile-payments` runs every minute and finishes payments and refunds (section 5.7). It is safe to run repeatedly.
 
 `bin/prune-login-throttles` runs every hour and deletes the login counters whose window has ended. An attempt that restarts a window at the same moment keeps its row, because PostgreSQL checks the condition again after waiting for the row.
 
 `bin/create-admin <email> <name>` creates an admin. It reads the password from standard input, so it is not in the shell history or the process list, and hides the typing on a Unix terminal. It uses the same validation as the API. It works in every `APP_ENV` and never changes an existing account. It exits with code 2 for wrong arguments and 1 for other errors.
 
-Environment variables: `APP_ENV`, `APP_TIMEZONE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `LOG_PATH`, `SESSION_PATH`, `TRUSTED_PROXIES`. Integration tests use a separate database and must refuse to run unless `APP_ENV=test` and the database name ends with `_test`.
+Environment variables: `APP_ENV`, `APP_TIMEZONE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `LOG_PATH`, `SESSION_PATH`, `TRUSTED_PROXIES`, `PAYMENT_LEDGER_PATH`. Integration tests use a separate database and must refuse to run unless `APP_ENV=test` and the database name ends with `_test`.
 
 ## 9. Testing Strategy
 
 | Level | Scope |
 |---|---|
-| Unit (no database) | `TimeSlot` boundaries (14, 15, 240 and 241 minutes), time zones, `BookingPolicy` with a fake clock (start equal to now, start at and past the horizon, capacity equal to and above the limit), accepted years, the address of the client, the login limit, availability gaps |
-| Integration (test database) | All endpoints, status codes, error format, permissions, CSRF, protected fields, rate limit, adjacent bookings, rebooking after cancellation, statistics for an empty room and for partial overlap, a trusted and an untrusted proxy, `bin/create-admin` and `bin/prune-login-throttles` as real processes |
+| Unit (no database) | `TimeSlot` boundaries (14, 15, 240 and 241 minutes), time zones, `BookingPolicy` with a fake clock (start equal to now, start at and past the horizon, capacity equal to and above the limit), accepted years, the address of the client, the login limit, availability gaps, the price of a booking, the simulated payment provider |
+| Integration (test database) | All endpoints, status codes, error format, permissions, CSRF, protected fields, rate limit, adjacent bookings, rebooking after cancellation, statistics for an empty room and for partial overlap, a trusted and an untrusted proxy, `bin/create-admin`, `bin/prune-login-throttles` and `bin/reconcile-payments` as real processes; every result of a charge and a refund; that the charge runs after the commit and without locks; that the loser of a race is not charged |
 | Concurrency | Section 5.6 |
 
 CI runs PHP_CodeSniffer (PSR-12), PHPStan and PHPUnit with a PostgreSQL service.
@@ -598,4 +658,8 @@ CI runs PHP_CodeSniffer (PSR-12), PHPStan and PHPUnit with a PostgreSQL service.
 | 16 | When is `X-Forwarded-For` trusted? | Only from the addresses in `TRUSTED_PROXIES`; none by default |
 | 17 | Where are requests that create sessions limited? | In the web server |
 | 18 | Which years do dates accept? | 2000 to 2100 |
-| 19 | How is the state of a booking stored? | As the times `activated_at`, `cancelled_at` and `completed_at`; the API still returns `status` |
+| 19 | How is the state of a booking stored? | As the times `activated_at`, `cancelled_at`, `completed_at` and `payment_failed_at`; the API still returns `status` |
+| 20 | When is a booking charged? | After a pending booking took the time, outside the transaction |
+| 21 | What does a room cost? | A price per hour in the smallest unit of one currency, rounded up for the booking; 0 means free |
+| 22 | What is refunded on cancellation? | The whole amount, if cancelled before the start |
+| 23 | Which payment provider is used? | A simulated one in `dev` and `test`; none elsewhere until a real one is connected |

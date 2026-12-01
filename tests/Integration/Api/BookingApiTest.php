@@ -35,8 +35,11 @@ final class BookingApiTest extends BookingApiTestCase
             'id' => 1,
             'title' => 'Planning',
             'status' => 'active',
+            'amount_cents' => 0,
             'cancelled_at' => null,
             'completed_at' => null,
+            'payment_failed_at' => null,
+            'refunded_at' => null,
             // The request used the offset +02:00.
             'starts_at' => self::day() . 'T10:00:00Z',
             'ends_at' => self::day() . 'T11:00:00Z',

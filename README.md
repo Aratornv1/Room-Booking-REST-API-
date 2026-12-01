@@ -13,6 +13,7 @@ Two users must never be able to book the same room for overlapping time, even if
 - Roles: guest, user and admin
 - Room management and room availability
 - Booking creation with attendees, listing and cancellation
+- Paid rooms: payment, refund on cancellation and a simulated payment provider for development
 - Room statistics for admins
 - An HTML page with today's schedule
 
@@ -82,17 +83,17 @@ To change the schema, add a new file `database/migrations/NNNN_description.sql`.
 | Table | Content |
 |---|---|
 | `users` | Accounts with a unique lowercase email, a password hash and a role |
-| `rooms` | Unique name, capacity from 1 to 500, active flag |
-| `bookings` | Room, owner, title, time in UTC, the times of activation, cancellation and completion, and who cancelled |
+| `rooms` | Unique name, capacity from 1 to 500, active flag, price per hour |
+| `bookings` | Room, owner, title, time in UTC, the times of its state changes, who cancelled, and the payment |
 | `booking_attendees` | Email addresses invited to a booking; the owner counts as an attendee but is not stored here |
 | `login_throttles` | Counters for login rate limiting |
 | `schema_migrations` | Applied migration versions |
 
-An exclusion constraint rejects overlapping active bookings of one room. A trigger rejects a fourth future active booking of one user. Check constraints limit the duration to 15 minutes to 4 hours, keep the two cancellation fields together and stop a booking from being both cancelled and completed.
+An exclusion constraint rejects overlapping bookings of one room that hold their time: the active and the pending ones. A trigger rejects a fourth future one of a user. Check constraints limit the duration to 15 minutes to 4 hours and reject impossible combinations of the state and payment fields.
 
-There is no status column. A booking is cancelled if `cancelled_at` is set, completed if `completed_at` is set, and active if both are empty. `activated_at` is the time when it became active.
+There is no status column. A booking is cancelled if `cancelled_at` is set, completed if `completed_at` is set, and failed if `payment_failed_at` is set. Without those, it is active if `activated_at` is set, and pending if not.
 
-Migration `0006` removes the `status` column, so the old code does not work with the new schema, and the new code does not work with the old one. Stop the application while you update it and run `bin/migrate`, and back up the database first. Earlier completed bookings get the end of the meeting as `completed_at`, because the real time is not known.
+Migration `0006` removes the `status` column, so the old code does not work with the new schema, and the new code does not work with the old one. Stop the application while you update it and run `bin/migrate`, and back up the database first. Earlier completed bookings get the end of the meeting as `completed_at`, because the real time is not known. Migration `0007` adds the payments. Earlier rooms and bookings stay free.
 
 ## Running the Application
 
@@ -117,7 +118,7 @@ Requests with a body are JSON objects with `Content-Type: application/json`. Eve
 | `GET /api/rooms` | authenticated | 200 | 401, 422 |
 | `POST /api/rooms` | admin | 201 | 400, 401, 403, 409, 413, 415, 422 |
 | `PATCH /api/rooms/{id}` | admin | 200 | 400, 401, 403, 404, 409, 413, 415, 422, 503 |
-| `POST /api/bookings` | authenticated | 201 | 400, 401, 403, 404, 409, 413, 415, 422, 503 |
+| `POST /api/bookings` | authenticated | 201, 202 | 400, 401, 402, 403, 404, 409, 413, 415, 422, 503 |
 | `GET /api/bookings` | authenticated | 200 | 401, 422 |
 | `GET /api/bookings/{id}` | owner or admin | 200 | 401, 404 |
 | `DELETE /api/bookings/{id}` | owner or admin | 204 | 401, 403, 404, 409 |
@@ -168,22 +169,22 @@ All dates in requests must be in the years 2000 to 2100. The dates in the exampl
 `GET /api/rooms?min_capacity=6&page=1&per_page=20` returns rooms ordered by name. All parameters are optional; `per_page` is at most 100. Users see only active rooms, and admins see all.
 
 ```json
-{"data":[{"id":1,"name":"Blue","capacity":8,"is_active":true}],"meta":{"page":1,"per_page":20,"total":1}}
+{"data":[{"id":1,"name":"Blue","capacity":8,"is_active":true,"price_per_hour_cents":0}],"meta":{"page":1,"per_page":20,"total":1}}
 ```
 
 `POST /api/rooms` with `{"name":"Blue","capacity":8}` returns 201, a `Location` header and the room:
 
 ```json
-{"data":{"id":1,"name":"Blue","capacity":8,"is_active":true}}
+{"data":{"id":1,"name":"Blue","capacity":8,"is_active":true,"price_per_hour_cents":0}}
 ```
 
-`PATCH /api/rooms/{id}` takes at least one of `name`, `capacity` and `is_active`, for example `{"is_active":false}`, and returns 200 with the room:
+`PATCH /api/rooms/{id}` takes at least one of `name`, `capacity`, `is_active` and `price_per_hour_cents`, for example `{"is_active":false}`, and returns 200 with the room:
 
 ```json
-{"data":{"id":1,"name":"Blue","capacity":8,"is_active":false}}
+{"data":{"id":1,"name":"Blue","capacity":8,"is_active":false,"price_per_hour_cents":0}}
 ```
 
-Names are unique and have 1 to 100 characters. The capacity is from 1 to 500. Rooms are disabled, never deleted. Disabling a room or reducing its capacity does not change existing bookings.
+Names are unique and have 1 to 100 characters. The capacity is from 1 to 500. `price_per_hour_cents` is optional in `POST`, from 0 to 10000000, in the smallest unit of one currency; 0, the default, means free. Rooms are disabled, never deleted. Disabling a room, reducing its capacity or changing its price does not change existing bookings.
 
 ### Bookings
 
@@ -196,19 +197,19 @@ Names are unique and have 1 to 100 characters. The capacity is from 1 to 500. Ro
 Response `201` with a `Location` header:
 
 ```json
-{"data":{"id":1,"title":"Sprint planning","status":"active","activated_at":"2030-11-20T09:15:00Z","cancelled_at":null,"completed_at":null,"starts_at":"2030-12-01T10:00:00Z","ends_at":"2030-12-01T11:00:00Z","room":{"id":1,"name":"Blue"},"owner_id":2,"attendees":["bob@example.com"]}}
+{"data":{"id":1,"title":"Sprint planning","status":"active","amount_cents":0,"activated_at":"2030-11-20T09:15:00Z","cancelled_at":null,"completed_at":null,"payment_failed_at":null,"refunded_at":null,"starts_at":"2030-12-01T10:00:00Z","ends_at":"2030-12-01T11:00:00Z","room":{"id":1,"name":"Blue"},"owner_id":2,"attendees":["bob@example.com"]}}
 ```
 
 `GET /api/bookings?status=active&page=1&per_page=20` returns `200`, newest start first. All parameters are optional. Users get their own bookings, admins get all.
 
 ```json
-{"data":[{"id":1,"title":"Sprint planning","status":"active","activated_at":"2030-11-20T09:15:00Z","cancelled_at":null,"completed_at":null,"starts_at":"2030-12-01T10:00:00Z","ends_at":"2030-12-01T11:00:00Z","room":{"id":1,"name":"Blue"},"owner_id":2,"attendees":["bob@example.com"]}],"meta":{"page":1,"per_page":20,"total":1}}
+{"data":[{"id":1,"title":"Sprint planning","status":"active","amount_cents":0,"activated_at":"2030-11-20T09:15:00Z","cancelled_at":null,"completed_at":null,"payment_failed_at":null,"refunded_at":null,"starts_at":"2030-12-01T10:00:00Z","ends_at":"2030-12-01T11:00:00Z","room":{"id":1,"name":"Blue"},"owner_id":2,"attendees":["bob@example.com"]}],"meta":{"page":1,"per_page":20,"total":1}}
 ```
 
 `GET /api/bookings/1` returns `200` with one booking:
 
 ```json
-{"data":{"id":1,"title":"Sprint planning","status":"active","activated_at":"2030-11-20T09:15:00Z","cancelled_at":null,"completed_at":null,"starts_at":"2030-12-01T10:00:00Z","ends_at":"2030-12-01T11:00:00Z","room":{"id":1,"name":"Blue"},"owner_id":2,"attendees":["bob@example.com"]}}
+{"data":{"id":1,"title":"Sprint planning","status":"active","amount_cents":0,"activated_at":"2030-11-20T09:15:00Z","cancelled_at":null,"completed_at":null,"payment_failed_at":null,"refunded_at":null,"starts_at":"2030-12-01T10:00:00Z","ends_at":"2030-12-01T11:00:00Z","room":{"id":1,"name":"Blue"},"owner_id":2,"attendees":["bob@example.com"]}}
 ```
 
 Another user's booking gives `404`, the same as a missing one:
@@ -219,7 +220,7 @@ Another user's booking gives `404`, the same as a missing one:
 
 `DELETE /api/bookings/1` with the `X-CSRF-Token` header cancels a booking and returns `204` without a body. The booking stays in the history.
 
-`status` is `active`, `cancelled` or `completed`. It follows from the times: `activated_at` is always set, and at most one of `cancelled_at` and `completed_at` is set.
+`status` is `pending`, `active`, `cancelled`, `completed` or `payment_failed`. It follows from the times, and the `status` query parameter accepts the same values. A booking of a free room is `active` at once.
 
 Rules:
 
@@ -228,10 +229,41 @@ Rules:
 - A booking starts in the future, at most 90 days from now.
 - Bookings of one room do not overlap. 10:00-11:00 and 11:00-12:00 are allowed.
 - **The owner counts as an attendee.** `attendees` lists only the guests, by email, and must not include the owner. The owner and guests together fit into the room capacity.
-- A user, also an admin, can have at most 3 future active bookings. A meeting in progress does not count.
+- A user, also an admin, can have at most 3 future active or pending bookings. A meeting in progress does not count.
 - Only an active booking that has not started can be cancelled, also by an admin.
 
-Error codes: `booking_overlap`, `booking_limit_reached`, `room_disabled`, `booking_not_cancellable` (409), `room_capacity_exceeded`, `validation_failed` (422), `room_not_found`, `booking_not_found` (404), `temporarily_unavailable` (503, retry later).
+Error codes: `booking_overlap`, `booking_limit_reached`, `room_disabled`, `booking_not_cancellable` (409), `payment_declined` (402), `room_capacity_exceeded`, `validation_failed` (422), `room_not_found`, `booking_not_found` (404), `payment_unavailable`, `temporarily_unavailable` (503, retry later).
+
+### Payments
+
+A booking of a paid room needs `payment_token` in `POST /api/bookings`. The token stands for a card; card numbers never reach the application, and the token is not stored. The amount is the price per hour times the duration, rounded up. A free room ignores the token.
+
+1. A transaction checks the rules and stores the booking as `pending`. From now on it holds the time, so another request for that time gets `409` and is never charged.
+2. After the commit, without any lock, the application charges the amount.
+3. The result decides the booking:
+
+| Result of the charge | Booking | Response |
+|---|---|---|
+| Paid | `active` | `201` with the booking |
+| Declined | `payment_failed`, the time is free again | `402` `payment_declined`, with `details.booking_id` |
+| No answer | stays `pending` | `202` with the booking; read it again later |
+
+The charge is not part of the transaction: a rollback cannot return money, a retry after a deadlock would charge twice, and other requests would wait for the bank while the room is locked. Every payment has its own key, so the provider does not take money twice for it.
+
+If the answer is lost or the process stops, `bin/reconcile-payments` asks the provider about pending bookings that are older than 2 minutes. If the provider has no charge, it also blocks the key, so a late request cannot take money for a time that was freed.
+
+Cancelling a paid booking returns the whole amount. The time is free at once. `refunded_at` is set when the provider confirms the refund; until then `bin/reconcile-payments` tries again. A pending booking cannot be cancelled.
+
+**There is no real payment provider yet.** With `APP_ENV` `dev` or `test`, a simulated one takes no money and keeps its records in `PAYMENT_LEDGER_PATH` (default `var/payments/ledger.jsonl`). With any other `APP_ENV`, a booking of a paid room gets `503` `payment_unavailable`. Never run a public server with `APP_ENV=dev`: everyone could book paid rooms for free.
+
+| Test token | Effect |
+|---|---|
+| `tok_success` | Paid |
+| `tok_lost_response` | Paid, but the answer is lost: `202`, and reconciliation activates the booking |
+| `tok_no_connection` | The provider is not reached: `202`, and reconciliation fails the booking |
+| any other | Declined |
+
+To connect a real provider, implement `PaymentGatewayInterface` and return it from `PaymentGatewayFactory`.
 
 ### Availability
 
@@ -251,11 +283,11 @@ Error codes: `booking_overlap`, `booking_limit_reached`, `room_disabled`, `booki
 {"data":[{"room_id":1,"room_name":"Blue","bookings_count":12,"booked_hours":18.5}]}
 ```
 
-The period is at most 366 days. Active and completed bookings that overlap it are counted, cancelled ones are not. Hours are limited to the period. In a query string, write `+` in an offset as `%2B`.
+The period is at most 366 days. Active and completed bookings that overlap it are counted; pending, cancelled and failed ones are not. Hours are limited to the period. In a query string, write `+` in an offset as `%2B`.
 
 ### Schedule Page
 
-`GET /schedule` is an HTML page with today's bookings by room, in `APP_TIMEZONE`. Everyone who is logged in sees the booked times. Titles and owner names are shown to the owner and admins only. There is no login form: log in through `POST /api/login` from the same browser, for example with the developer console while `/schedule` is open:
+`GET /schedule` is an HTML page with today's active and completed bookings by room, in `APP_TIMEZONE`. Everyone who is logged in sees the booked times. Titles and owner names are shown to the owner and admins only. There is no login form: log in through `POST /api/login` from the same browser, for example with the developer console while `/schedule` is open:
 
 ```js
 const { data } = await (await fetch('/api/csrf-token')).json();
@@ -271,7 +303,7 @@ The browser must keep the `Secure` cookie, so use HTTPS or a browser that treats
 
 ## How Double Booking Is Prevented
 
-1. **The database rejects overlaps.** An exclusion constraint forbids two active bookings of one room with overlapping `[start, end)` ranges. The application does not check with a `SELECT` before the insert, because two requests could both pass such a check.
+1. **The database rejects overlaps.** An exclusion constraint forbids two active or pending bookings of one room with overlapping `[start, end)` ranges. The application does not check with a `SELECT` before the insert, because two requests could both pass such a check.
 2. **A user row lock protects the limit.** Every booking transaction first locks the user with `FOR NO KEY UPDATE`. A second request of the same user waits, and then counts the booking of the first. This needs the `READ COMMITTED` isolation level. A database trigger takes the same lock and checks the limit again, also for writers that skip the application.
 3. **A room row lock keeps the room stable.** It stops changes of capacity and active state until commit, and makes bookings of one room run one after another. Without that, simultaneous inserts deadlocked under the constraint.
 
@@ -330,6 +362,15 @@ bin/complete-bookings
 
 Run it every 5 minutes. A finished booking can stay `active` for a few minutes. This does not affect new bookings or the limit, which look only at future times.
 
+`bin/reconcile-payments` finishes payments without an answer and repeats refunds that were not confirmed. It is safe to run repeatedly. Run it every minute:
+
+```bash
+bin/reconcile-payments
+# Activated: 1, failed: 0, refunded: 0, unresolved: 0
+```
+
+An `unresolved` payment means that the provider could not be reached or did not confirm a refund. If the number stays above 0, check the `error` entries of the log.
+
 `bin/prune-login-throttles` deletes the login counters whose 15-minute window has ended. Run it every hour:
 
 ```bash
@@ -346,6 +387,8 @@ The application writes JSON lines to `LOG_PATH` (default `var/log/app.log`). Eve
 ```json
 {"time":"2030-12-01T10:00:00Z","level":"info","message":"Request handled","request_id":"4f9c0d6a1b2e8f7a9c3d5e1f0a2b4c6d","method":"POST","path":"/api/bookings","status":201,"duration_ms":12,"user_id":2}
 ```
+
+A payment without an answer adds the `error` entry `Payment result unknown`, and an unconfirmed refund adds `Refund not confirmed`, both with the booking ID.
 
 Request bodies, headers, cookies and query strings are never logged. Messages of unexpected exceptions are logged, so code must not put secrets into them. If the file cannot be written, entries go to the PHP error log.
 

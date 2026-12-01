@@ -13,6 +13,7 @@ final readonly class RoomChanges
         public ?string $name = null,
         public ?int $capacity = null,
         public ?bool $isActive = null,
+        public ?int $pricePerHourCents = null,
     ) {
     }
 }

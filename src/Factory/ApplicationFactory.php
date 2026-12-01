@@ -23,10 +23,12 @@ use Roombook\Http\UnhandledExceptionLogger;
 use Roombook\Infrastructure\Config\DatabaseConfig;
 use Roombook\Infrastructure\Database\Connection;
 use Roombook\Infrastructure\Database\ConnectionFactory;
+use Roombook\Infrastructure\Database\PdoPaymentStore;
 use Roombook\Infrastructure\Database\PdoUserRepository;
 use Roombook\Infrastructure\Logging\FileLogger;
 use Roombook\Infrastructure\Session\NativeSession;
 use Roombook\Infrastructure\SystemClock;
+use Roombook\Services\Payment\PaymentSettlementService;
 use Roombook\Services\Rendering\Html\UnauthorizedPageRenderer;
 use SensitiveParameter;
 
@@ -51,8 +53,19 @@ final class ApplicationFactory
         );
         $timeZone = new DateTimeZone(($env['APP_TIMEZONE'] ?? '') ?: 'UTC');
         $clientAddresses = ClientAddressResolver::fromList($env['TRUSTED_PROXIES'] ?? '');
-        $controllers = (new ControllerFactory($connection, $users, $session, $clock, $timeZone, $clientAddresses))
-            ->createControllers();
+        $logger = FileLogger::fromEnv($env, dirname(__DIR__, 2));
+        $gateway = PaymentGatewayFactory::fromEnv($env, dirname(__DIR__, 2));
+        $payments = new PaymentSettlementService($gateway, new PdoPaymentStore($connection), $clock, $logger);
+        $controllers = (new ControllerFactory(
+            $connection,
+            $users,
+            $session,
+            $clock,
+            $timeZone,
+            $clientAddresses,
+            $gateway,
+            $payments,
+        ))->createControllers();
 
         $requestContext = new RequestContext();
         $middleware = new MiddlewareSet(
@@ -62,7 +75,6 @@ final class ApplicationFactory
             (new HtmlUnauthorized(new UnauthorizedPageRenderer()))(...),
         );
 
-        $logger = FileLogger::fromEnv($env, dirname(__DIR__, 2));
         $errorHandler = new ErrorHandler(new ExceptionMapper(), new UnhandledExceptionLogger($logger));
 
         return new Application(

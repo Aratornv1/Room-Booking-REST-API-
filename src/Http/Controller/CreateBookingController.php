@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Roombook\Http\Controller;
 
+use Roombook\Domain\Booking\BookingStatus;
 use Roombook\Http\AuthenticatedUser;
 use Roombook\Http\Request;
 use Roombook\Http\Response;
@@ -28,7 +29,8 @@ final readonly class CreateBookingController
 
         return Response::json(
             ['data' => $this->bookingPresenter->present($booking)],
-            201,
+            // 202: the booking holds the time, but the payment is not confirmed yet.
+            $booking->status() === BookingStatus::Pending ? 202 : 201,
             ['Location' => '/api/bookings/' . $booking->id],
         );
     }

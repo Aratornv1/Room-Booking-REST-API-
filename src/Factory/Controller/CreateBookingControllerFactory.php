@@ -13,6 +13,8 @@ use Roombook\Infrastructure\Database\PdoTransactionManager;
 use Roombook\Services\Booking\BookingCreationService;
 use Roombook\Services\Booking\BookingPolicy;
 use Roombook\Services\ClockInterface;
+use Roombook\Services\Payment\PaymentGatewayInterface;
+use Roombook\Services\Payment\PaymentSettlementService;
 use Roombook\Services\Rendering\BookingPresenter;
 use Roombook\Services\Validation\AttendeeListValidator;
 use Roombook\Services\Validation\CreateBookingValidator;
@@ -24,6 +26,8 @@ final class CreateBookingControllerFactory
         RoomRepositoryInterface $rooms,
         UserRepositoryInterface $users,
         ClockInterface $clock,
+        PaymentGatewayInterface $gateway,
+        PaymentSettlementService $payments,
     ): CreateBookingController {
         return new CreateBookingController(
             new BookingCreationService(
@@ -33,6 +37,8 @@ final class CreateBookingControllerFactory
                 new PdoTransactionManager($connection),
                 new BookingPolicy(),
                 $clock,
+                $gateway,
+                $payments,
             ),
             new CreateBookingValidator(new AttendeeListValidator()),
             new BookingPresenter(),

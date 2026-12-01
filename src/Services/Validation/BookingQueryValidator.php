@@ -24,7 +24,7 @@ final class BookingQueryValidator
             $status = is_string($value) ? BookingStatus::tryFrom($value) : null;
 
             if ($status === null) {
-                $fields->addError('status', 'Must be active, cancelled or completed.');
+                $fields->addError('status', 'Must be pending, active, cancelled, completed or payment_failed.');
             }
         }
 

@@ -1,0 +1,51 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use Roombook\Factory\PaymentGatewayFactory;
+use Roombook\Infrastructure\Config\DatabaseConfig;
+use Roombook\Infrastructure\Config\Env;
+use Roombook\Infrastructure\Database\Connection;
+use Roombook\Infrastructure\Database\ConnectionFactory;
+use Roombook\Infrastructure\Database\PdoPaymentStore;
+use Roombook\Infrastructure\Logging\FileLogger;
+use Roombook\Infrastructure\SystemClock;
+use Roombook\Services\Payment\PaymentReconciliationService;
+use Roombook\Services\Payment\PaymentSettlementService;
+
+require __DIR__ . '/../vendor/autoload.php';
+
+ini_set('zend.exception_ignore_args', '1');
+
+$root = dirname(__DIR__);
+$runId = bin2hex(random_bytes(16));
+$logger = null;
+
+try {
+    $env = Env::load($root . '/.env');
+    $logger = FileLogger::fromEnv($env, $root);
+    $clock = new SystemClock();
+    $gateway = PaymentGatewayFactory::fromEnv($env, $root);
+    $payments = new PdoPaymentStore(new Connection(
+        static fn (): PDO => ConnectionFactory::create(DatabaseConfig::fromEnv($env)),
+    ));
+    $settlement = new PaymentSettlementService($gateway, $payments, $clock, $logger);
+    $report = (new PaymentReconciliationService($gateway, $payments, $settlement, $clock))->reconcile();
+    $counts = [
+        'activated' => $report->activated,
+        'failed' => $report->failed,
+        'refunded' => $report->refunded,
+        'unresolved' => $report->unresolved,
+    ];
+    $logger->info('Payments reconciled', ['request_id' => $runId] + $counts);
+    echo vsprintf('Activated: %d, failed: %d, refunded: %d, unresolved: %d', array_values($counts)) . PHP_EOL;
+} catch (Throwable $exception) {
+    $logger?->error('reconcile-payments failed', [
+        'request_id' => $runId,
+        'exception' => $exception::class,
+        'exception_message' => $exception->getMessage(),
+    ]);
+    fwrite(STDERR, 'Error: ' . $exception->getMessage() . PHP_EOL);
+    exit(1);
+}

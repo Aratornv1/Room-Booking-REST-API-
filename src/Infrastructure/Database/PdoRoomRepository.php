@@ -13,7 +13,7 @@ use RuntimeException;
 
 final readonly class PdoRoomRepository implements RoomRepositoryInterface
 {
-    private const string COLUMNS = 'id, name, capacity, is_active';
+    private const string COLUMNS = 'id, name, capacity, is_active, price_per_hour_cents';
     private const string UNIQUE_VIOLATION = '23505';
 
     private const string FILTER = 'capacity >= :min_capacity
@@ -72,23 +72,33 @@ final readonly class PdoRoomRepository implements RoomRepositoryInterface
         return $row === false ? null : self::mapToRoom($row);
     }
 
-    public function create(string $name, int $capacity): Room
+    public function create(string $name, int $capacity, int $pricePerHourCents = 0): Room
     {
         $statement = $this->connection->pdo()->prepare(
-            'INSERT INTO rooms (name, capacity) VALUES (:name, :capacity) RETURNING ' . self::COLUMNS,
+            'INSERT INTO rooms (name, capacity, price_per_hour_cents) VALUES (:name, :capacity, :price)
+             RETURNING ' . self::COLUMNS,
         );
-        $this->executeCatchingTakenName($statement, ['name' => $name, 'capacity' => $capacity]);
+        $this->executeCatchingTakenName(
+            $statement,
+            ['name' => $name, 'capacity' => $capacity, 'price' => $pricePerHourCents],
+        );
 
         return self::mapToRoom($statement->fetch());
     }
 
-    public function update(int $id, ?string $name, ?int $capacity, ?bool $isActive): ?Room
-    {
+    public function update(
+        int $id,
+        ?string $name,
+        ?int $capacity,
+        ?bool $isActive,
+        ?int $pricePerHourCents = null,
+    ): ?Room {
         $statement = $this->connection->pdo()->prepare(
             'UPDATE rooms SET
                  name = COALESCE(:name, name),
                  capacity = COALESCE(CAST(:capacity AS integer), capacity),
                  is_active = COALESCE(CAST(:is_active AS boolean), is_active),
+                 price_per_hour_cents = COALESCE(CAST(:price AS integer), price_per_hour_cents),
                  updated_at = now()
              WHERE id = :id
              RETURNING ' . self::COLUMNS,
@@ -97,6 +107,7 @@ final readonly class PdoRoomRepository implements RoomRepositoryInterface
             'name' => $name,
             'capacity' => $capacity,
             'is_active' => $isActive === null ? null : self::toPostgresBoolean($isActive),
+            'price' => $pricePerHourCents,
             'id' => $id,
         ]);
         $row = $statement->fetch();
@@ -139,10 +150,17 @@ final readonly class PdoRoomRepository implements RoomRepositoryInterface
             || !is_string($row['name'])
             || !is_int($row['capacity'])
             || !is_bool($row['is_active'])
+            || !is_int($row['price_per_hour_cents'])
         ) {
             throw new RuntimeException('Unexpected room row.');
         }
 
-        return new Room($row['id'], $row['name'], $row['capacity'], $row['is_active']);
+        return new Room(
+            $row['id'],
+            $row['name'],
+            $row['capacity'],
+            $row['is_active'],
+            $row['price_per_hour_cents'],
+        );
     }
 }

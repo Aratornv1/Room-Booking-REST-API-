@@ -4,5 +4,8 @@
 # Marks finished bookings as completed every 5 minutes.
 */5 * * * * "/path/to/roombook/bin/complete-bookings" > /dev/null
 
+# Finishes payments without an answer and repeats refunds that were not confirmed, every minute.
+* * * * * "/path/to/roombook/bin/reconcile-payments" > /dev/null
+
 # Deletes login counters whose 15-minute window has ended, every hour.
 17 * * * * "/path/to/roombook/bin/prune-login-throttles" > /dev/null

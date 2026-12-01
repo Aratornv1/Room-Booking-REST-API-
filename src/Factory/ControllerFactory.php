@@ -20,6 +20,8 @@ use Roombook\Http\ControllerSet;
 use Roombook\Infrastructure\Database\Connection;
 use Roombook\Infrastructure\Database\PdoRoomRepository;
 use Roombook\Services\ClockInterface;
+use Roombook\Services\Payment\PaymentGatewayInterface;
+use Roombook\Services\Payment\PaymentSettlementService;
 use Roombook\Services\Session\SessionInterface;
 
 /**
@@ -34,6 +36,8 @@ final readonly class ControllerFactory
         private ClockInterface $clock,
         private DateTimeZone $timeZone,
         private ClientAddressResolver $clientAddresses,
+        private PaymentGatewayInterface $gateway,
+        private PaymentSettlementService $payments,
     ) {
     }
 
@@ -50,10 +54,17 @@ final readonly class ControllerFactory
                 $this->clientAddresses,
             ),
             RoomControllerFactory::create($this->connection, $rooms),
-            CreateBookingControllerFactory::create($this->connection, $rooms, $this->users, $this->clock),
+            CreateBookingControllerFactory::create(
+                $this->connection,
+                $rooms,
+                $this->users,
+                $this->clock,
+                $this->gateway,
+                $this->payments,
+            ),
             ListBookingsControllerFactory::create($this->connection),
             ShowBookingControllerFactory::create($this->connection),
-            CancelBookingControllerFactory::create($this->connection, $this->clock),
+            CancelBookingControllerFactory::create($this->connection, $this->clock, $this->payments),
             AvailabilityControllerFactory::create($this->connection, $rooms, $this->clock, $this->timeZone),
             StatisticsControllerFactory::create($this->connection),
             ScheduleControllerFactory::create($this->connection, $this->clock, $this->timeZone),

@@ -16,12 +16,15 @@ final class CreateRoomValidator
      */
     public function validate(array $data): NewRoomData
     {
-        $fields = new FieldReader($data, ['name', 'capacity']);
+        $fields = new FieldReader($data, ['name', 'capacity', 'price_per_hour_cents']);
 
         $name = $fields->requiredText('name', Room::MAX_NAME_LENGTH);
         $capacity = $fields->requiredInteger('capacity', Room::MIN_CAPACITY, Room::MAX_CAPACITY);
+        $price = $fields->has('price_per_hour_cents')
+            ? $fields->requiredInteger('price_per_hour_cents', 0, Room::MAX_PRICE_PER_HOUR_CENTS)
+            : 0;
         $fields->throwIfInvalid();
 
-        return new NewRoomData($name, $capacity);
+        return new NewRoomData($name, $capacity, $price);
     }
 }

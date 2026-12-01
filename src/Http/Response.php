@@ -68,11 +68,13 @@ final readonly class Response
 
     public function send(): void
     {
-        http_response_code($this->status);
-
         foreach ($this->headers as $name => $value) {
             header($name . ': ' . $value);
         }
+
+        // After the headers: PHP changes the status to 302 for a "Location" header,
+        // unless the status is 201 or a redirect already.
+        http_response_code($this->status);
 
         echo $this->body;
     }

@@ -10,6 +10,9 @@ use Roombook\Domain\Booking\Exception\BookingNotCancellableException;
 use Roombook\Domain\Booking\Exception\BookingNotFoundException;
 use Roombook\Domain\Booking\Exception\BookingOverlapException;
 use Roombook\Domain\Booking\Exception\BookingTooFarAheadException;
+use Roombook\Domain\Booking\Exception\PaymentDeclinedException;
+use Roombook\Domain\Booking\Exception\PaymentTokenRequiredException;
+use Roombook\Domain\Booking\Exception\PaymentUnavailableException;
 use Roombook\Domain\Booking\Exception\RoomCapacityExceededException;
 use Roombook\Domain\Booking\Exception\RoomDisabledException;
 use Roombook\Domain\Exception\DomainException;
@@ -104,6 +107,23 @@ final class ExceptionMapper
                 'validation_failed',
                 'The request data is invalid.',
                 ['starts_at' => 'Must be at most ' . BookingPolicy::MAX_DAYS_AHEAD . ' days from now.'],
+            ),
+            $exception instanceof PaymentDeclinedException => new HttpException(
+                402,
+                'payment_declined',
+                'The payment was declined. The time is not booked.',
+                ['booking_id' => (string) $exception->bookingId],
+            ),
+            $exception instanceof PaymentTokenRequiredException => new HttpException(
+                422,
+                'validation_failed',
+                'The request data is invalid.',
+                ['payment_token' => 'Is required for a paid room.'],
+            ),
+            $exception instanceof PaymentUnavailableException => new HttpException(
+                503,
+                'payment_unavailable',
+                'Paid rooms cannot be booked now.',
             ),
             $exception instanceof TemporarilyUnavailableException => new HttpException(
                 503,

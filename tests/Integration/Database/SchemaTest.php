@@ -124,6 +124,32 @@ final class SchemaTest extends DatabaseTestCase
         $this->pdo->exec('UPDATE bookings SET cancelled_at = now(), cancelled_by = 1, completed_at = now()');
     }
 
+    #[DataProvider('impossiblePaymentStates')]
+    public function testAnImpossiblePaymentStateIsRejected(string $changes, string $constraint): void
+    {
+        $this->createUserAndRoom();
+        $this->insertBooking('10:00', '11:00');
+
+        $this->expectException(PDOException::class);
+        $this->expectExceptionMessage($constraint);
+
+        $this->pdo->exec('UPDATE bookings SET ' . $changes);
+    }
+
+    /**
+     * @return iterable<string, array{string, string}>
+     */
+    public static function impossiblePaymentStates(): iterable
+    {
+        yield 'a free booking that waits for a payment' => ['activated_at = NULL', 'bookings_activation'];
+        yield 'an amount without a payment key' => ['amount_cents = 100', 'bookings_payment_key'];
+        yield 'a failed payment of an active booking' => ['payment_failed_at = now()', 'bookings_payment_failure'];
+        yield 'a refund without a cancellation' => [
+            "amount_cents = 100, payment_key = 'key', refunded_at = now()",
+            'bookings_refund',
+        ];
+    }
+
     private function createUserAndRoom(): void
     {
         $this->pdo->exec("INSERT INTO users (name, email, password_hash) VALUES ('A', 'a@example.com', 'x')");

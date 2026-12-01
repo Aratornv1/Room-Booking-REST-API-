@@ -48,6 +48,22 @@ final class BookingConcurrencyTest extends BookingApiTestCase
         self::assertSame(1, $this->rowCount('bookings'));
     }
 
+    public function testOnlyTheWinnerOfARaceForAPaidRoomIsCharged(): void
+    {
+        $this->pdo->exec('UPDATE rooms SET price_per_hour_cents = 1000');
+        $this->clearPaymentRecords();
+        $clients = [$this->loggedInAs(Role::User), $this->loggedInAs(Role::User)];
+        $body = self::booking(changes: ['payment_token' => 'tok_success']);
+
+        $responses = $this->raceBehindALock('SELECT 1 FROM rooms WHERE id = 1 FOR UPDATE', [
+            self::create($clients[0], $body),
+            self::create($clients[1], $body),
+        ]);
+
+        self::assertSame([201, 409], self::statuses($responses), $this->serverLog());
+        self::assertSame([['charge', 'succeeded', 1000]], $this->payments());
+    }
+
     public function testTheLimitHoldsForSimultaneousRequestsOfOneUser(): void
     {
         $email = $this->createUser(Role::User);

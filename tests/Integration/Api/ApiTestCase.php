@@ -50,6 +50,7 @@ abstract class ApiTestCase extends DatabaseTestCase
 
         @rmdir(self::$directory . '/sessions');
         @unlink(self::$directory . '/server.log');
+        @unlink(self::$directory . '/payments.jsonl');
         @unlink(self::$directory . '/log/app.log');
         @rmdir(self::$directory . '/log');
         @rmdir(self::$directory);
@@ -135,6 +136,36 @@ abstract class ApiTestCase extends DatabaseTestCase
         return $log . (is_file($applicationLog) ? (string) file_get_contents($applicationLog) : '');
     }
 
+    protected function clearPaymentRecords(): void
+    {
+        @unlink(self::$directory . '/payments.jsonl');
+    }
+
+    protected function rawPaymentRecords(): string
+    {
+        $path = self::$directory . '/payments.jsonl';
+
+        return is_file($path) ? (string) file_get_contents($path) : '';
+    }
+
+    /**
+     * Returns what the simulated payment provider did.
+     *
+     * @return list<array{mixed, mixed, mixed}> The operation, result and amount of each record
+     */
+    protected function payments(): array
+    {
+        $payments = [];
+
+        foreach (array_filter(explode("\n", $this->rawPaymentRecords())) as $line) {
+            $record = json_decode($line, true, 4, JSON_THROW_ON_ERROR);
+            self::assertIsArray($record);
+            $payments[] = [$record['operation'], $record['result'], $record['amount_cents'] ?? null];
+        }
+
+        return $payments;
+    }
+
     private static function startServers(): void
     {
         self::$directory = sys_get_temp_dir() . '/roombook-test-' . bin2hex(random_bytes(6));
@@ -163,6 +194,7 @@ abstract class ApiTestCase extends DatabaseTestCase
             'SESSION_PATH' => self::$directory . '/sessions',
             'LOG_PATH' => self::$directory . '/log/app.log',
             'TRUSTED_PROXIES' => $trustedProxies,
+            'PAYMENT_LEDGER_PATH' => self::$directory . '/payments.jsonl',
         ]);
         unset($environment['PHP_CLI_SERVER_WORKERS']);
 

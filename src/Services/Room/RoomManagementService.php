@@ -24,11 +24,12 @@ final readonly class RoomManagementService
      */
     public function create(NewRoomData $data): Room
     {
-        return $this->rooms->create($data->name, $data->capacity);
+        return $this->rooms->create($data->name, $data->capacity, $data->pricePerHourCents);
     }
 
     /**
-     * Existing bookings do not change when a room is disabled or its capacity is reduced.
+     * Existing bookings do not change when a room is disabled, its capacity is reduced or its
+     * price changes.
      * The update waits for bookings of the room that are being created. The transaction
      * limits this wait.
      *
@@ -39,8 +40,13 @@ final readonly class RoomManagementService
     public function update(int $id, RoomChanges $changes): Room
     {
         return $this->transactionManager->runInTransaction(
-            fn (): Room => $this->rooms->update($id, $changes->name, $changes->capacity, $changes->isActive)
-                ?? throw new RoomNotFoundException('The room was not found.'),
+            fn (): Room => $this->rooms->update(
+                $id,
+                $changes->name,
+                $changes->capacity,
+                $changes->isActive,
+                $changes->pricePerHourCents,
+            ) ?? throw new RoomNotFoundException('The room was not found.'),
         );
     }
 }

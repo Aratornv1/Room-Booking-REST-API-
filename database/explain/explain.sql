@@ -36,7 +36,7 @@ ANALYZE users, rooms, bookings, booking_attendees;
 EXPLAIN (ANALYZE, BUFFERS)
 SELECT starts_at, ends_at FROM bookings
 -- The application's parameter has the type of the column, bigint.
-WHERE room_id = 7::bigint AND cancelled_at IS NULL AND completed_at IS NULL
+WHERE room_id = 7::bigint AND cancelled_at IS NULL AND completed_at IS NULL AND payment_failed_at IS NULL
   AND tstzrange(starts_at, ends_at, '[)')
       && tstzrange(date_trunc('day', now(), 'UTC') + INTERVAL '1 day',
                    date_trunc('day', now(), 'UTC') + INTERVAL '2 days', '[)')
@@ -45,7 +45,8 @@ ORDER BY starts_at;
 \echo '## Future booking count of a user'
 EXPLAIN (ANALYZE, BUFFERS)
 SELECT COUNT(*) FROM bookings
-WHERE user_id = 42 AND cancelled_at IS NULL AND completed_at IS NULL AND starts_at > now();
+WHERE user_id = 42 AND cancelled_at IS NULL AND completed_at IS NULL AND payment_failed_at IS NULL
+  AND starts_at > now();
 
 \echo '## One page of the bookings of a user, with rooms and attendees'
 EXPLAIN (ANALYZE, BUFFERS)
@@ -81,7 +82,7 @@ SELECT r.id, r.name, COUNT(b.id),
 FROM rooms r
 CROSS JOIN period p
 LEFT JOIN bookings b
-       ON b.room_id = r.id AND b.cancelled_at IS NULL
+       ON b.room_id = r.id AND b.activated_at IS NOT NULL AND b.cancelled_at IS NULL
       AND b.starts_at > p.period_start - INTERVAL '4 hours'
       AND b.starts_at < p.period_end AND b.ends_at > p.period_start
 GROUP BY r.id, r.name
@@ -92,7 +93,7 @@ EXPLAIN (ANALYZE, BUFFERS)
 SELECT r.id, r.name, b.starts_at, b.ends_at, b.title, b.user_id, u.name
 FROM rooms r
 LEFT JOIN bookings b
-       ON b.room_id = r.id AND b.cancelled_at IS NULL
+       ON b.room_id = r.id AND b.activated_at IS NOT NULL AND b.cancelled_at IS NULL
       AND b.starts_at > date_trunc('day', now(), 'UTC') - INTERVAL '4 hours'
       AND b.starts_at < date_trunc('day', now(), 'UTC') + INTERVAL '1 day'
       AND b.ends_at > date_trunc('day', now(), 'UTC')
@@ -104,5 +105,5 @@ ORDER BY r.name, r.id, b.starts_at;
 BEGIN;
 EXPLAIN (ANALYZE, BUFFERS)
 UPDATE bookings SET completed_at = now()
-WHERE cancelled_at IS NULL AND completed_at IS NULL AND ends_at <= now();
+WHERE activated_at IS NOT NULL AND cancelled_at IS NULL AND completed_at IS NULL AND ends_at <= now();
 ROLLBACK;

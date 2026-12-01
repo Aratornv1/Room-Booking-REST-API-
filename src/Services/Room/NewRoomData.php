@@ -9,6 +9,7 @@ final readonly class NewRoomData
     public function __construct(
         public string $name,
         public int $capacity,
+        public int $pricePerHourCents = 0,
     ) {
     }
 }

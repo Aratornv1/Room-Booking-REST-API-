@@ -7,8 +7,8 @@ namespace Roombook\Tests\Unit\Services;
 use DateTimeImmutable;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use Roombook\Services\Booking\BookingPolicy;
 use Roombook\Domain\Booking\Booking;
+use Roombook\Services\Booking\BookingPolicy;
 use Roombook\Domain\Booking\BookingStatus;
 use Roombook\Domain\Booking\Exception\BookingInPastException;
 use Roombook\Domain\Booking\Exception\BookingLimitReachedException;
@@ -95,8 +95,10 @@ final class BookingPolicyTest extends TestCase
 
     #[DataProvider('statusTimes')]
     public function testTheStatusFollowsFromTheTimes(
+        bool $isActivated,
         bool $isCancelled,
         bool $isCompleted,
+        bool $isNotPaid,
         BookingStatus $expected,
     ): void {
         $time = self::before();
@@ -107,23 +109,26 @@ final class BookingPolicyTest extends TestCase
             1,
             'Planning',
             self::slot(),
-            $time,
+            $isActivated ? $time : null,
             $isCancelled ? $time : null,
             $isCompleted ? $time : null,
             [],
+            paymentFailedAt: $isNotPaid ? $time : null,
         );
 
         self::assertSame($expected, $booking->status());
     }
 
     /**
-     * @return iterable<string, array{bool, bool, BookingStatus}>
+     * @return iterable<string, array{bool, bool, bool, bool, BookingStatus}>
      */
     public static function statusTimes(): iterable
     {
-        yield 'no later times' => [false, false, BookingStatus::Active];
-        yield 'cancelled' => [true, false, BookingStatus::Cancelled];
-        yield 'completed' => [false, true, BookingStatus::Completed];
+        yield 'waits for a payment' => [false, false, false, false, BookingStatus::Pending];
+        yield 'activated' => [true, false, false, false, BookingStatus::Active];
+        yield 'cancelled' => [true, true, false, false, BookingStatus::Cancelled];
+        yield 'completed' => [true, false, true, false, BookingStatus::Completed];
+        yield 'not paid' => [false, false, false, true, BookingStatus::PaymentFailed];
     }
 
     private static function room(bool $active = true): Room

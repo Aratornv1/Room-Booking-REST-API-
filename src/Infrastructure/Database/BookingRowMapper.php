@@ -47,7 +47,8 @@ final class BookingRowMapper
                 || !is_string($row['title'])
                 || !is_string($row['starts_at'])
                 || !is_string($row['ends_at'])
-                || !is_string($row['activated_at'])
+                || !is_int($row['amount_cents'])
+                || ($row['payment_key'] !== null && !is_string($row['payment_key']))
             ) {
                 throw new RuntimeException('Unexpected booking row.');
             }
@@ -59,10 +60,14 @@ final class BookingRowMapper
                 $row['user_id'],
                 $row['title'],
                 new TimeSlot(new DateTimeImmutable($row['starts_at']), new DateTimeImmutable($row['ends_at'])),
-                self::toUtc($row['activated_at']),
+                self::toOptionalUtc($row['activated_at']),
                 self::toOptionalUtc($row['cancelled_at']),
                 self::toOptionalUtc($row['completed_at']),
                 $attendeesById[$id],
+                $row['amount_cents'],
+                $row['payment_key'],
+                self::toOptionalUtc($row['payment_failed_at']),
+                self::toOptionalUtc($row['refunded_at']),
             );
         }
 

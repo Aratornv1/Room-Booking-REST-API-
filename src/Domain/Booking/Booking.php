@@ -18,10 +18,14 @@ final readonly class Booking
         public int $ownerId,
         public string $title,
         public TimeSlot $slot,
-        public DateTimeImmutable $activatedAt,
+        public ?DateTimeImmutable $activatedAt,
         public ?DateTimeImmutable $cancelledAt,
         public ?DateTimeImmutable $completedAt,
         public array $attendees,
+        public int $amountCents = 0,
+        public ?string $paymentKey = null,
+        public ?DateTimeImmutable $paymentFailedAt = null,
+        public ?DateTimeImmutable $refundedAt = null,
     ) {
     }
 
@@ -31,8 +35,10 @@ final readonly class Booking
     public function status(): BookingStatus
     {
         return match (true) {
+            $this->paymentFailedAt !== null => BookingStatus::PaymentFailed,
             $this->cancelledAt !== null => BookingStatus::Cancelled,
             $this->completedAt !== null => BookingStatus::Completed,
+            $this->activatedAt === null => BookingStatus::Pending,
             default => BookingStatus::Active,
         };
     }

@@ -26,7 +26,7 @@ interface RoomRepositoryInterface
     /**
      * @throws RoomNameTakenException
      */
-    public function create(string $name, int $capacity): Room;
+    public function create(string $name, int $capacity, int $pricePerHourCents = 0): Room;
 
     /**
      * Changes only the values that are not null.
@@ -35,5 +35,11 @@ interface RoomRepositoryInterface
      *
      * @throws RoomNameTakenException
      */
-    public function update(int $id, ?string $name, ?int $capacity, ?bool $isActive): ?Room;
+    public function update(
+        int $id,
+        ?string $name,
+        ?int $capacity,
+        ?bool $isActive,
+        ?int $pricePerHourCents = null,
+    ): ?Room;
 }
