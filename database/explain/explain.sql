@@ -13,6 +13,9 @@ SELECT 'User ' || n, 'user' || n || '@example.com', 'x' FROM generate_series(1, 
 INSERT INTO rooms (name, capacity)
 SELECT 'Room ' || n, 2 + n % 20 FROM generate_series(1, 50) n;
 
+-- The generated data gives some users more future bookings than the limit allows.
+ALTER TABLE bookings DISABLE TRIGGER bookings_future_limit;
+
 -- For every room, 8 one-hour bookings a day for 250 days, mostly in the past.
 INSERT INTO bookings (room_id, user_id, title, starts_at, ends_at, status)
 SELECT r, 1 + (r * 7919 + d * 31 + h) % 2000, 'Meeting', s, s + INTERVAL '1 hour',
@@ -21,6 +24,8 @@ FROM generate_series(1, 50) r
 CROSS JOIN generate_series(-230, 19) d
 CROSS JOIN generate_series(8, 15) h
 CROSS JOIN LATERAL (SELECT date_trunc('day', now(), 'UTC') + make_interval(days => d, hours => h) AS s) t;
+
+ALTER TABLE bookings ENABLE TRIGGER bookings_future_limit;
 
 INSERT INTO booking_attendees (booking_id, email)
 SELECT id, 'guest' || n || '@example.com' FROM bookings CROSS JOIN generate_series(1, 2) n;

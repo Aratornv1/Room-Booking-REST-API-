@@ -76,7 +76,7 @@ To change the schema, add a new file `database/migrations/NNNN_description.sql`.
 | `login_throttles` | Counters for login rate limiting |
 | `schema_migrations` | Applied migration versions |
 
-An exclusion constraint rejects overlapping active bookings of one room. Check constraints limit the duration to 15 minutes to 4 hours and keep cancellation data consistent with the status.
+An exclusion constraint rejects overlapping active bookings of one room. A trigger rejects a fourth future active booking of one user. Check constraints limit the duration to 15 minutes to 4 hours and keep cancellation data consistent with the status.
 
 ## Running the Application
 
@@ -100,7 +100,7 @@ Requests with a body are JSON objects with `Content-Type: application/json`. Eve
 | `POST /api/logout` | authenticated | 204 | 401, 403 |
 | `GET /api/rooms` | authenticated | 200 | 401, 422 |
 | `POST /api/rooms` | admin | 201 | 400, 401, 403, 409, 413, 415, 422 |
-| `PATCH /api/rooms/{id}` | admin | 200 | 400, 401, 403, 404, 409, 413, 415, 422 |
+| `PATCH /api/rooms/{id}` | admin | 200 | 400, 401, 403, 404, 409, 413, 415, 422, 503 |
 | `POST /api/bookings` | authenticated | 201 | 400, 401, 403, 404, 409, 413, 415, 422, 503 |
 | `GET /api/bookings` | authenticated | 200 | 401, 422 |
 | `GET /api/bookings/{id}` | owner or admin | 200 | 401, 404 |
@@ -251,7 +251,7 @@ The browser must keep the `Secure` cookie, so use HTTPS or a browser that treats
 ## How Double Booking Is Prevented
 
 1. **The database rejects overlaps.** An exclusion constraint forbids two active bookings of one room with overlapping `[start, end)` ranges. The application does not check with a `SELECT` before the insert, because two requests could both pass such a check.
-2. **A user row lock protects the limit.** Every booking transaction first locks the user with `FOR NO KEY UPDATE`. A second request of the same user waits, and then counts the booking of the first. This needs the `READ COMMITTED` isolation level.
+2. **A user row lock protects the limit.** Every booking transaction first locks the user with `FOR NO KEY UPDATE`. A second request of the same user waits, and then counts the booking of the first. This needs the `READ COMMITTED` isolation level. A database trigger takes the same lock and checks the limit again, also for writers that skip the application.
 3. **A room row lock keeps the room stable.** It stops changes of capacity and active state until commit, and makes bookings of one room run one after another. Without that, simultaneous inserts deadlocked under the constraint.
 
 Deadlocks and serialization failures are retried up to 3 times. A lock wait longer than 5 seconds gives `503`. Concurrency tests send real simultaneous requests to several server processes. Details are in [docs/design.md](docs/design.md), section 5.

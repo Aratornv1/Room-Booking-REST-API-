@@ -38,11 +38,10 @@ final class BookingConcurrencyTest extends BookingApiTestCase
         $clients = [$this->loggedInAs(Role::User), $this->loggedInAs(Role::User)];
 
         // Both requests stop at the room lock, so both are inside a transaction at once.
-        $responses = $this->raceBehindALock(
-            'SELECT 1 FROM rooms WHERE id = 1 FOR UPDATE',
-            $clients,
-            [self::booking('10:00', '11:00'), self::booking('10:30', '11:30')],
-        );
+        $responses = $this->raceBehindALock('SELECT 1 FROM rooms WHERE id = 1 FOR UPDATE', [
+            self::create($clients[0], self::booking('10:00', '11:00')),
+            self::create($clients[1], self::booking('10:30', '11:30')),
+        ]);
 
         self::assertSame([201, 409], self::statuses($responses), $this->serverLog());
         self::assertSame('booking_overlap', self::conflict($responses));
@@ -58,11 +57,10 @@ final class BookingConcurrencyTest extends BookingApiTestCase
         $clients = [$this->loginClient($email), $this->loginClient($email)];
 
         // Different rooms and times, so only the user lock can stop the second booking.
-        $responses = $this->raceBehindALock(
-            'SELECT 1 FROM users WHERE id = 1 FOR UPDATE',
-            $clients,
-            [self::booking('10:00', '11:00'), self::booking('12:00', '13:00', ['room_id' => 2])],
-        );
+        $responses = $this->raceBehindALock('SELECT 1 FROM users WHERE id = 1 FOR UPDATE', [
+            self::create($clients[0], self::booking('10:00', '11:00')),
+            self::create($clients[1], self::booking('12:00', '13:00', ['room_id' => 2])),
+        ]);
 
         self::assertSame([201, 409], self::statuses($responses), $this->serverLog());
         self::assertSame('booking_limit_reached', self::conflict($responses));
@@ -78,12 +76,83 @@ final class BookingConcurrencyTest extends BookingApiTestCase
         }
 
         for ($round = 0; $round < 15; $round++) {
-            $responses = $this->send($clients, array_fill(0, 4, self::booking()), static fn (): null => null);
+            $responses = $this->send(array_map(
+                static fn (ApiClient $client): array => self::create($client, self::booking()),
+                $clients,
+            ));
 
             self::assertSame([201, 409, 409, 409], self::statuses($responses), $this->serverLog());
             self::assertSame(1, $this->rowCount('bookings'));
             $this->pdo->exec('DELETE FROM bookings');
         }
+    }
+
+    public function testABookingThatWaitsForADisablingUpdateIsRejected(): void
+    {
+        $admin = $this->loggedInAs(Role::Admin);
+        $user = $this->loggedInAs(Role::User);
+
+        $responses = $this->raceBehindALock('SELECT 1 FROM rooms WHERE id = 1 FOR UPDATE', [
+            [$admin, 'PATCH', '/api/rooms/1', ['is_active' => false]],
+            self::create($user, self::booking()),
+        ], inOrder: true);
+
+        [$update, $booking] = $responses;
+        self::assertSame([200, 409], [$update->status, $booking->status], $this->serverLog());
+        self::assertSame('room_disabled', $booking->string('error', 'code'));
+        self::assertSame(0, $this->rowCount('bookings'));
+    }
+
+    public function testADisablingUpdateThatWaitsForABookingKeepsIt(): void
+    {
+        $admin = $this->loggedInAs(Role::Admin);
+        $user = $this->loggedInAs(Role::User);
+
+        $responses = $this->raceBehindALock('SELECT 1 FROM rooms WHERE id = 1 FOR UPDATE', [
+            self::create($user, self::booking()),
+            [$admin, 'PATCH', '/api/rooms/1', ['is_active' => false]],
+        ], inOrder: true);
+
+        [$booking, $update] = $responses;
+        self::assertSame([201, 200], [$booking->status, $update->status], $this->serverLog());
+        self::assertSame(1, $this->rowCount("bookings WHERE status = 'active'"));
+        self::assertSame(1, $this->rowCount('rooms WHERE NOT is_active'));
+    }
+
+    public function testSimultaneousCancellationsCancelABookingOnce(): void
+    {
+        $email = $this->createUser(Role::User);
+        $this->insertBooking(1, '2098-01-01T10:00:00Z', '2098-01-01T11:00:00Z');
+        $owner = $this->loginClient($email);
+        $admin = $this->loggedInAs(Role::Admin);
+
+        // Both requests read the booking as active, and then both wait to update it.
+        $responses = $this->raceBehindALock('SELECT 1 FROM bookings WHERE id = 1 FOR UPDATE', [
+            [$owner, 'DELETE', '/api/bookings/1', null],
+            [$admin, 'DELETE', '/api/bookings/1', null],
+        ]);
+
+        self::assertSame([204, 409], self::statuses($responses), $this->serverLog());
+        self::assertSame('booking_not_cancellable', self::conflict($responses));
+        // The data must name the user whose request succeeded.
+        $winner = $responses[0]->status === 204 ? 1 : 2;
+        self::assertSame(1, $this->rowCount("bookings WHERE status = 'cancelled' AND cancelled_by = $winner"));
+    }
+
+    public function testALockTimeoutOfARoomUpdateGivesServiceUnavailable(): void
+    {
+        $admin = $this->loggedInAs(Role::Admin);
+        $locker = $this->secondConnection();
+        $locker->beginTransaction();
+        $locker->exec('SELECT 1 FROM rooms WHERE id = 1 FOR UPDATE');
+
+        $response = $admin->request('PATCH', '/api/rooms/1', ['is_active' => false]);
+        $locker->rollBack();
+
+        self::assertSame(503, $response->status, $response->body);
+        self::assertSame('temporarily_unavailable', $response->string('error', 'code'));
+        self::assertSame('1', $response->header('Retry-After'));
+        self::assertSame(1, $this->rowCount('rooms WHERE is_active'));
     }
 
     public function testALockTimeoutGivesServiceUnavailable(): void
@@ -103,26 +172,40 @@ final class BookingConcurrencyTest extends BookingApiTestCase
     }
 
     /**
+     * @param array<string, mixed> $body
+     *
+     * @return array{ApiClient, non-empty-string, string, array<string, mixed>}
+     */
+    private static function create(ApiClient $client, array $body): array
+    {
+        return [$client, 'POST', '/api/bookings', $body];
+    }
+
+    /**
      * Holds a lock until all requests wait for it, and then releases it.
      *
-     * @param list<ApiClient>            $clients
-     * @param list<array<string, mixed>> $bodies
+     * @param list<array{ApiClient, non-empty-string, string, array<string, mixed>|null}> $requests
+     * @param bool $inOrder Start each request when the earlier ones wait, so they queue in this order
      *
-     * @return list<ApiResponse>
+     * @return list<ApiResponse> In the order of the requests
      */
-    private function raceBehindALock(string $lockingQuery, array $clients, array $bodies): array
+    private function raceBehindALock(string $lockingQuery, array $requests, bool $inOrder = false): array
     {
         $locker = $this->secondConnection();
         $locker->beginTransaction();
         $locker->exec($lockingQuery);
         $released = false;
 
-        $responses = $this->send($clients, $bodies, function () use ($locker, &$released, $clients): void {
-            if (!$released && $this->waitingForALock() === count($clients)) {
-                $locker->rollBack();
-                $released = true;
-            }
-        });
+        $responses = $this->send(
+            $requests,
+            function () use ($locker, &$released, $requests): void {
+                if (!$released && $this->waitingForALock() === count($requests)) {
+                    $locker->rollBack();
+                    $released = true;
+                }
+            },
+            $inOrder ? fn (int $started): bool => $this->waitingForALock() >= $started : null,
+        );
 
         self::assertTrue($released, 'Not all requests waited for the lock at the same time.');
 
@@ -130,32 +213,44 @@ final class BookingConcurrencyTest extends BookingApiTestCase
     }
 
     /**
-     * @param list<ApiClient>            $clients
-     * @param list<array<string, mixed>> $bodies
-     * @param callable(): (void|null)    $whileRunning
+     * Sends the requests at the same time, each one to its own server.
      *
-     * @return list<ApiResponse>
+     * @param list<array{ApiClient, non-empty-string, string, array<string, mixed>|null}> $requests
+     * @param (callable(): void)|null   $whileRunning
+     * @param (callable(int): bool)|null $mayStart Gets the number of started requests
+     *
+     * @return list<ApiResponse> In the order of the requests that started
      */
-    private function send(array $clients, array $bodies, callable $whileRunning): array
+    private function send(array $requests, ?callable $whileRunning = null, ?callable $mayStart = null): array
     {
         $multi = curl_multi_init();
+        /** @var list<ApiClient> $clients */
+        $clients = [];
         /** @var list<CurlHandle> $handles */
         $handles = [];
         /** @var array<int, array<string, list<string>>> $headers */
         $headers = [];
 
-        foreach ($clients as $index => $client) {
-            $clients[$index] = $client = $this->onServer($client, $index);
-            $headers[$index] = [];
-            $handle = $client->handle('POST', '/api/bookings', $bodies[$index], [], $headers[$index]);
-            curl_multi_add_handle($multi, $handle);
-            $handles[] = $handle;
-        }
-
         do {
+            while (
+                count($handles) < count($requests)
+                && ($mayStart === null || $mayStart(count($handles)))
+            ) {
+                $index = count($handles);
+                [$client, $method, $path, $body] = $requests[$index];
+                $clients[$index] = $this->onServer($client, $index);
+                $headers[$index] = [];
+                $handle = $clients[$index]->handle($method, $path, $body, [], $headers[$index]);
+                curl_multi_add_handle($multi, $handle);
+                $handles[] = $handle;
+            }
+
             $status = curl_multi_exec($multi, $running);
             curl_multi_select($multi, 0.05);
-            $whileRunning();
+
+            if ($whileRunning !== null) {
+                $whileRunning();
+            }
         } while ($status === CURLM_OK && $running > 0);
 
         $responses = [];

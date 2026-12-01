@@ -9,6 +9,7 @@ use PDOException;
 use Roombook\Domain\Booking\Booking;
 use Roombook\Domain\Booking\BookingRepositoryInterface;
 use Roombook\Domain\Booking\BookingStatus;
+use Roombook\Domain\Booking\Exception\BookingLimitReachedException;
 use Roombook\Domain\Booking\Exception\BookingOverlapException;
 use Roombook\Domain\Booking\TimeSlot;
 use RuntimeException;
@@ -16,6 +17,8 @@ use RuntimeException;
 final readonly class PdoBookingRepository implements BookingRepositoryInterface
 {
     private const string EXCLUSION_VIOLATION = '23P01';
+
+    private const string CHECK_VIOLATION = '23514';
 
     private const string COLUMNS = 'b.id, b.room_id, r.name AS room_name, b.user_id, b.title,
         b.starts_at, b.ends_at, b.status, a.email AS attendee';
@@ -64,6 +67,17 @@ final readonly class PdoBookingRepository implements BookingRepositoryInterface
 
             if ($isOverlap) {
                 throw new BookingOverlapException('The room is already booked.', previous: $exception);
+            }
+
+            // The application checks the limit first, so this is only a safety net.
+            $isOverLimit = $exception->getCode() === self::CHECK_VIOLATION
+                && str_contains($exception->getMessage(), 'bookings_future_limit');
+
+            if ($isOverLimit) {
+                throw new BookingLimitReachedException(
+                    'The limit of future active bookings is reached.',
+                    previous: $exception,
+                );
             }
 
             throw $exception;

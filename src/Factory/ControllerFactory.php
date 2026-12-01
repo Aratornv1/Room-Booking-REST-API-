@@ -41,7 +41,7 @@ final readonly class ControllerFactory
 
         return new ControllerSet(
             AuthControllerFactory::create($this->connection, $this->users, $this->session, $this->clock),
-            RoomControllerFactory::create($rooms),
+            RoomControllerFactory::create($this->connection, $rooms),
             CreateBookingControllerFactory::create($this->connection, $rooms, $this->users, $this->clock),
             ListBookingsControllerFactory::create($this->connection),
             ShowBookingControllerFactory::create($this->connection),
