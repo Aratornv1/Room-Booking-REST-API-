@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Roombook\Tests\Unit;
+namespace Tests\Unit;
 
 use FilesystemIterator;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -12,7 +12,8 @@ use RecursiveIteratorIterator;
 use SplFileInfo;
 
 /**
- * Keeps the direction of the dependencies between the layers.
+ * Keeps the direction of the dependencies between the layers. The business rules do not
+ * depend on the framework.
  */
 final class ArchitectureTest extends TestCase
 {
@@ -23,7 +24,7 @@ final class ArchitectureTest extends TestCase
     public function testALayerDoesNotUseOuterLayers(string $layer, array $forbidden): void
     {
         $files = new RecursiveIteratorIterator(
-            new RecursiveDirectoryIterator(__DIR__ . '/../../src/' . $layer, FilesystemIterator::SKIP_DOTS),
+            new RecursiveDirectoryIterator(__DIR__ . '/../../app/' . $layer, FilesystemIterator::SKIP_DOTS),
         );
         $violations = [];
         $checked = 0;
@@ -34,7 +35,7 @@ final class ArchitectureTest extends TestCase
             $checked++;
 
             foreach ($forbidden as $namespace) {
-                if (str_contains($code, 'Roombook\\' . $namespace . '\\')) {
+                if (str_contains($code, $namespace . chr(92))) {
                     $violations[] = $file->getFilename() . ' uses ' . $namespace;
                 }
             }
@@ -49,9 +50,55 @@ final class ArchitectureTest extends TestCase
      */
     public static function layers(): iterable
     {
-        yield 'Domain' => ['Domain', ['Services', 'Http', 'Infrastructure', 'Factory']];
-        yield 'Infrastructure' => ['Infrastructure', ['Factory']];
-        yield 'Services' => ['Services', ['Http', 'Infrastructure', 'Factory']];
-        yield 'Http' => ['Http', ['Infrastructure', 'Factory']];
+        yield 'Domain' => ['Domain', [
+            'App\Services',
+            'App\Http',
+            'App\Repositories',
+            'App\Models',
+            'App\Payment',
+            'App\Exceptions',
+            'App\Support',
+            'App\Console',
+            'App\Providers',
+            'App\Rules',
+            'App\Logging',
+            'Illuminate',
+        ]];
+        yield 'Services' => ['Services', [
+            'App\Http',
+            'App\Repositories',
+            'App\Models',
+            'App\Payment',
+            'App\Exceptions',
+            'App\Support',
+            'App\Console',
+            'App\Providers',
+            'App\Rules',
+            'App\Logging',
+            'Illuminate',
+        ]];
+        yield 'Repositories' => ['Repositories', [
+            'App\Http',
+            'App\Payment',
+            'App\Console',
+            'App\Providers',
+            'App\Rules',
+        ]];
+        yield 'Models' => ['Models', [
+            'App\Services',
+            'App\Http',
+            'App\Payment',
+            'App\Console',
+            'App\Providers',
+            'App\Rules',
+            'App\Logging',
+        ]];
+        yield 'Http' => ['Http', [
+            'App\Repositories',
+            'App\Models',
+            'App\Payment',
+            'App\Console',
+            'App\Providers',
+        ]];
     }
 }

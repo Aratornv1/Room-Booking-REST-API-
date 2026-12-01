@@ -4,9 +4,11 @@ This document was written before the code and is updated when the implementation
 
 ## 1. Overview
 
-roombook is a REST API for booking meeting rooms, written in plain PHP without frameworks or an ORM. The central guarantee is that active bookings of one room never overlap and that a user never has more than 3 future active bookings, including under simultaneous requests. A booking of a paid room is `pending` until its payment succeeds, and counts as active for both rules.
+roombook is a REST API for booking meeting rooms, built with Laravel. The central guarantee is that active bookings of one room never overlap and that a user never has more than 3 future active bookings, including under simultaneous requests. A booking of a paid room is `pending` until its payment succeeds, and counts as active for both rules.
 
-**Stack:** PHP ^8.5, PostgreSQL 15+ through PDO, native PHP sessions, Composer with PSR-4. Development tools: PHPUnit, PHPStan, PHP_CodeSniffer.
+**Stack:** PHP ^8.5, Laravel 13, PostgreSQL 15+, Sentry, Composer with PSR-4. Development tools: PHPUnit, PHPStan with Larastan, PHP_CodeSniffer.
+
+The first version was written in plain PHP. It moved to Laravel to use the framework for routing, validation, sessions, the database layer, commands and the Sentry package. The API and the booking rules stayed the same. Section 2.1 lists where the defaults of Laravel are replaced.
 
 PostgreSQL is chosen over MySQL because it has exclusion constraints, which let the database itself reject overlapping bookings.
 
@@ -14,31 +16,55 @@ PostgreSQL is chosen over MySQL because it has exclusion constraints, which let 
 
 ```
 public/index.php     Single web entry point
-src/Domain/          Entities, enums, value objects, domain exceptions, repository interfaces
-src/Services/        Application logic: use cases, business rules, validation, rendering
-src/Infrastructure/  PDO repositories and readers, migrations runner, sessions, file logger, configuration
-src/Http/            Request, Response, Router, middleware, controllers, error handling
-src/Factory/         Builds the application and the controllers; connects the layers
-database/            migrations/, seeds/
-bin/                 migrate, create-admin, complete-bookings, reconcile-payments, prune-login-throttles
+bootstrap/app.php    Connects routes, global middleware and error handling
+routes/              api.php with the routes, console.php with the schedule
+app/Domain/          Entities, enums, value objects, domain exceptions, repository interfaces
+app/Services/        Application logic: use cases, business rules, rendering
+app/Repositories/    Implementations with Eloquent and the query builder
+app/Models/          Eloquent models, used only by the repositories
+app/Http/            Controllers, form requests, middleware, the session
+app/Rules/           Validation rules
+app/Exceptions/      The error format of the API
+app/Console/         Artisan commands
+app/Providers/       Connects the interfaces with their implementations
+app/Payment/         The payment providers
+app/Logging/         The JSON log with a separate error file
+app/Monitoring/      Sentry
+database/            migrations/, seeders/, seeds/
 tests/               Unit/, Integration/
 ```
 
-Dependencies point inward: `Http` and `Infrastructure` depend on `Services` and `Domain`, and `Services` depends on `Domain`. `Domain` depends on nothing else. `Http` does not use `Infrastructure`. A unit test checks these rules; only the classes in `Factory` connect all layers, and no layer depends on them. Services receive dependencies through the constructor and depend on interfaces such as `BookingRepositoryInterface`, `RoomRepositoryInterface` and `ClockInterface`. Objects are wired by hand: each class in `Factory/Controller` builds one controller with its services, `ControllerFactory` collects the controllers into a `ControllerSet`, and `ApplicationFactory` builds the rest of the application. The routes are in `Http/ApiRoutes`.
+`Domain` and `Services` do not depend on Laravel. `Domain` depends on nothing else, and `Services` depends on `Domain` and the PSR-3 logger interface. `Repositories` and `Http` depend inward on them, and `Http` does not use `Repositories` or `Models`. A unit test checks these rules. Services receive dependencies through the constructor and depend on interfaces such as `BookingRepositoryInterface`, `RoomRepositoryInterface` and `ClockInterface`. `AppServiceProvider` connects each interface with its implementation.
+
+A repository returns domain objects, never Eloquent models, so a query cannot run lazily from the business code.
+
+### 2.1 Where the Defaults of Laravel Are Replaced
+
+| Default | Replacement | Reason |
+|---|---|---|
+| `StartSession` creates a session for every request and does not lock it | `StartSessionWhenNeeded` | Other requests cannot fill the disk, and a slow request cannot restore a session after a logout |
+| The CSRF middleware can accept a request without a token, based on its origin | `VerifyCsrfToken` | Every changing request needs the token |
+| `TrimStrings` and `ConvertEmptyStringsToNull` | Removed | Spaces can be a part of a password |
+| `TrustProxies`, `HandleCors` | Removed | `ClientAddressResolver` reads the header; no other origin may call the API |
+| A path with a slash at the end matches | `RejectTrailingSlash` | A path has one form |
+| Validation rules accept `"5"` as a number and skip empty strings | Own rules in `app/Rules` | The same strict checks and messages as before |
+| Request bodies of any type | `JsonBody` | Only a JSON object, with its own status codes |
+| Dates are bound without time zone and microseconds | Values are formatted by `PostgresTime`; the models have no date casts | Times must not move or lose precision |
+| `DB::transaction()` finds a deadlock by the English text of the error | `DatabaseTransactionManager` checks the SQLSTATE code | PostgreSQL can send translated messages |
+| The message of a `QueryException` has the SQL with all its values | The log keeps only the first line of the database message | Password hashes and payment keys must not be logged |
+| Routes under `/storage` for files | Turned off | The API has no files |
 
 ### Services and responsibilities
 
 Each class has one responsibility, so it has one reason to change.
 
-| Folder in `src/Services/` | Content |
+| Folder in `app/Services/` | Content |
 |---|---|
 | `Auth/`, `Booking/`, `Room/`, `Availability/`, `Statistics/`, `Schedule/` | One service for each job, for example `BookingCreationService`, `BookingReadService` and `BookingCancellationService`; the booking rules; DTOs and the interfaces they need |
-| `Validation/` | One validator for each kind of input. Validators return DTOs or value objects, or throw `ValidationException`. They know nothing about HTTP |
 | `Rendering/` | Presenters that build the data of a response, and in `Html/` the page renderers and escaping |
 | `Payment/` | The payment gateway and store interfaces, and the services that settle and reconcile payments |
-| `Session/`, `Logging/` | Interfaces that `Infrastructure` implements |
 
-A controller only connects these parts: it validates the input, calls a service and renders the result. `ErrorHandler` asks `ExceptionMapper` for the status code of an error and `UnhandledExceptionLogger` to record an unexpected one.
+A form request validates the input and returns a DTO. A controller only connects the parts: it takes the DTO, calls a service and renders the result. `ApiExceptionRenderer` asks `ExceptionMapper` for the status code of an error, and `UnhandledExceptionLogger` records an unexpected one.
 
 ### Main domain types
 
@@ -62,7 +88,7 @@ It stores both values in UTC and treats the interval as half-open, `[start, end)
 
 `TimeRange` is separate because a free interval may be longer than 4 hours.
 
-Domain exceptions extend one base `DomainException` class of the project, for example `BookingOverlapException`, `BookingLimitReachedException`, `RoomCapacityExceededException`, `RoomDisabledException` and `BookingNotCancellableException`. Only `ExceptionMapper` in `Http` maps them to status codes.
+Domain exceptions extend one base `DomainException` class of the project, for example `BookingOverlapException`, `BookingLimitReachedException`, `RoomCapacityExceededException`, `RoomDisabledException` and `BookingNotCancellableException`. Only `ExceptionMapper` maps them to status codes.
 
 ## 3. Database Schema
 
@@ -160,9 +186,9 @@ The trigger `bookings_future_limit` is added by a later migration and is describ
 | completed | set | empty | set | empty |
 | payment_failed | empty | empty | empty | set |
 
-A time answers both whether and when a change happened, so a status column beside it would repeat the information and could disagree with it. In the documents below, an *active* booking has `activated_at` set and no later time. A booking *holds its time* while `cancelled_at`, `completed_at` and `payment_failed_at` are empty: it is active or pending. `activated_at` is stored apart from `created_at`, because the two moments can differ. Migration `0006` made this change, filled `activated_at` of earlier bookings from `created_at` and gave earlier completed bookings the end of the meeting as `completed_at`. Migration `0007` added the payments. The schema above is the result of both.
+A time answers both whether and when a change happened, so a status column beside it would repeat the information and could disagree with it. In the documents below, an *active* booking has `activated_at` set and no later time. A booking *holds its time* while `cancelled_at`, `completed_at` and `payment_failed_at` are empty: it is active or pending. `activated_at` is stored apart from `created_at`, because the two moments can differ.
 
-The migration runner also owns `schema_migrations (version VARCHAR(255) PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL)`.
+Laravel also keeps the table `migrations`.
 
 ### 3.2 Indexes
 
@@ -171,9 +197,9 @@ The migration runner also owns `schema_migrations (version VARCHAR(255) PRIMARY 
 | `bookings_no_overlap` (GiST, created by the constraint) | Overlap protection; room availability when the query uses the same range expression and the condition for a held time |
 | `bookings (user_id, starts_at)` | Own bookings list; future booking count |
 | `bookings (starts_at)` | Admin list; today's schedule; statistics |
-| `bookings (ends_at) WHERE activated_at IS NOT NULL AND cancelled_at IS NULL AND completed_at IS NULL` | `bin/complete-bookings` |
-| `bookings (created_at) WHERE activated_at IS NULL AND payment_failed_at IS NULL` | Pending bookings in `bin/reconcile-payments` |
-| `bookings (id) WHERE cancelled_at IS NOT NULL AND amount_cents > 0 AND refunded_at IS NULL` | Open refunds in `bin/reconcile-payments` |
+| `bookings (ends_at) WHERE activated_at IS NOT NULL AND cancelled_at IS NULL AND completed_at IS NULL` | `bookings:complete` |
+| `bookings (created_at) WHERE activated_at IS NULL AND payment_failed_at IS NULL` | Pending bookings in `payments:reconcile` |
+| `bookings (id) WHERE cancelled_at IS NOT NULL AND amount_cents > 0 AND refunded_at IS NULL` | Open refunds in `payments:reconcile` |
 
 Primary keys and unique constraints create their own indexes. Main queries are checked with `EXPLAIN (ANALYZE, BUFFERS)` on seed data. On very small tables PostgreSQL may correctly prefer a sequential scan.
 
@@ -193,7 +219,9 @@ This capacity rule spans two tables, so the application enforces it while holdin
 
 ### 3.4 Migrations
 
-Files are named `database/migrations/NNNN_description.sql`. `bin/migrate` takes a PostgreSQL advisory lock, applies missing versions in order, and runs each file together with its `schema_migrations` record in one transaction. Applied files are never edited. Seed data is loaded by `bin/migrate --seed` and is meant for development only.
+Laravel migrations apply the schema, each in its own transaction. The tables are written in SQL, because the schema builder has no exclusion constraints or triggers, and its time columns lose microseconds. Applied files are never edited. `php artisan db:seed` loads data for development, only with `APP_ENV` `local` or `testing`.
+
+The Laravel version starts with an empty database. There is no migration from the schema of the plain PHP version.
 
 ## 4. API Contract
 
@@ -201,10 +229,10 @@ Files are named `database/migrations/NNNN_description.sql`. `bin/migrate` takes 
 
 - Request and response bodies are JSON (`application/json; charset=utf-8`). `GET /schedule` is the only HTML page.
 - Requests with a body must send `Content-Type: application/json`. The body limit is 64 KB.
-- Every response has an `X-Request-ID` header. Session-dependent responses send `Cache-Control: no-store`.
+- Every response has an `X-Request-ID` header. Every response sends `Cache-Control: no-store, private`.
 - Successful responses put the result in `data`. Lists also have `meta`: `{"page": 1, "per_page": 20, "total": 42}`.
 - Pagination uses `page` (default 1) and `per_page` (default 20, maximum 100).
-- Unknown body fields are rejected with `422`. This includes protected fields such as `role`, `user_id` and `status`. Each endpoint also maps only its allowed fields into a DTO.
+- Unknown body fields are rejected with `422`. This includes protected fields such as `role`, `user_id` and `status`. Each form request also maps only its allowed fields into a DTO.
 - Date-times use RFC 3339 with `Z` or an explicit offset, with zero seconds and no fraction: `2026-12-01T10:00:00+02:00`. Responses use UTC with `Z`. Impossible dates such as 30 February are rejected, not rolled over. Years must be from 2000 to 2100, also in `date`. Without a limit, a value such as `9999-12-31T23:00:00-05:00` becomes the year 10000 in UTC, which PHP cannot read back, and a value before the year 1 in UTC is rejected by PostgreSQL. In query strings, `+` must be sent as `%2B`.
 
 Errors always have this format:
@@ -230,7 +258,7 @@ The token is 32 random bytes from `random_bytes()`, encoded as hex and compared 
 
 When a request has several problems, the first failing check decides the response:
 
-1. Route (`404`) and method (`405` with an `Allow` header)
+1. Route (`404`) and method (`405` with an `Allow` header, which includes `HEAD` for a `GET` route)
 2. Authentication (`401`)
 3. CSRF token (`403`)
 4. Role (`403`)
@@ -307,7 +335,7 @@ POST /api/register
 
 Name: 1 to 100 characters after trimming. Email: valid, at most 254 characters, stored in lowercase. Password: at least 10 characters and at most 72 bytes, because bcrypt ignores bytes after the 72nd.
 
-Only an admin can call `POST /api/register`. With open registration, one person could make many accounts and pass the booking limit. The new account has the role `user`, and the admin stays logged in. `bin/create-admin` creates the first admin (section 8). There is no endpoint to change a password.
+Only an admin can call `POST /api/register`. With open registration, one person could make many accounts and pass the booking limit. The new account has the role `user`, and the admin stays logged in. `php artisan admin:create` creates the first admin (section 8). There is no endpoint to change a password.
 
 ```json
 POST /api/login
@@ -340,7 +368,7 @@ POST /api/login
                          {"starts_at": "2026-12-01T11:00:00Z", "ends_at": "2026-12-02T00:00:00Z"}]}}
 ```
 
-- `date` means a calendar day in `APP_TIMEZONE` (default `UTC`). The day runs from local midnight to the next local midnight, so it may last 23 or 25 hours when clocks change.
+- `date` means a calendar day in `ROOMBOOK_TIMEZONE` (default `UTC`). The day runs from local midnight to the next local midnight, so it may last 23 or 25 hours when clocks change.
 - Rooms are available around the clock. There are no working hours.
 - The past is removed from the result. For the current day, the first free slot starts no earlier than now, rounded up to the next minute.
 - Gaps shorter than 15 minutes are omitted.
@@ -420,7 +448,7 @@ The `FILTER` clause is required. `LEAST` and `GREATEST` ignore `NULL`, so withou
 
 #### Schedule page
 
-`GET /schedule` is server-rendered HTML that shows today's active and completed bookings, grouped by active rooms and rooms that have bookings today. "Today" uses `APP_TIMEZONE`. Every authenticated user sees the room name and booked time. Titles and owner names are shown only to the owner and admins, which keeps the rule that users cannot read other users' bookings. All output is escaped with `htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')`.
+`GET /schedule` is server-rendered HTML that shows today's active and completed bookings, grouped by active rooms and rooms that have bookings today. "Today" uses `ROOMBOOK_TIMEZONE`. Every authenticated user sees the room name and booked time. Titles and owner names are shown only to the owner and admins, which keeps the rule that users cannot read other users' bookings. All output is escaped with `htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')`.
 
 ## 5. Concurrency Solution
 
@@ -505,7 +533,7 @@ The retry stays as a safety net. The application runs the **whole** transaction 
 ### 5.6 Verification
 
 - Send real HTTP requests in parallel with `curl_multi`. Each request goes to its own server process. `PHP_CLI_SERVER_WORKERS` is not enough, because one worker of the built-in server can accept two connections and handle them one after another.
-- **Use different sessions**, also for requests of the same user. PHP's file session handler locks the session, so requests that share a session run one after another.
+- **Use different sessions**, also for requests of the same user. A session is locked while a request uses it, so requests that share a session run one after another.
 - To force the race, a separate test connection locks the room row with `FOR UPDATE`, the test sends both requests, waits until `pg_stat_activity` shows both as waiting for a lock, and releases the lock. For the limit test, the test connection locks the user row instead, and the requests use **different rooms**, so only the user lock, in the application or in the trigger, can protect the limit.
 - Where the order matters, the test starts the second request only when the first one waits, so they queue in a known order.
 - Each protection was removed once on purpose to check that a test then fails. Since the trigger was added, the HTTP limit test also passes without the lock in the application. Separate database tests cover the lock in the trigger.
@@ -535,35 +563,33 @@ Why the charge is outside the transaction:
 
 The pending booking holds the time during the charge. The exclusion constraint rejects every other booking for that time **before** its charge, so only one person pays for a time. A declined payment frees the time, and the failed row stays in the history.
 
-**Failures between the steps.** If the answer is lost, the process stops or the update fails, the booking stays pending. The money may be taken, so the application must not free the time by itself. `bin/reconcile-payments` calls `PaymentGatewayInterface::finalize` for pending bookings older than 120 seconds. It returns the final result, and for an unknown key it first blocks the key, so a charge that is still on its way is refused. Without that, a late charge could take money for a time that already belongs to somebody else. If the provider cannot be reached, the booking stays pending.
+**Failures between the steps.** If the answer is lost, the process stops or the update fails, the booking stays pending. The money may be taken, so the application must not free the time by itself. `payments:reconcile` calls `PaymentGatewayInterface::finalize` for pending bookings older than 120 seconds. It returns the final result, and for an unknown key it first blocks the key, so a charge that is still on its way is refused. Without that, a late charge could take money for a time that already belongs to somebody else. If the provider cannot be reached, the booking stays pending.
 
-Updates of the payment state change a row only while it is still in the earlier state, so a request and the script can record the same result at the same time.
+Updates of the payment state change a row only while it is still in the earlier state, so a request and the command can record the same result at the same time.
 
-**Refunds.** Cancellation first commits `cancelled_at`, which frees the time, and then asks for a full refund. `refunded_at` is set after the confirmation. Cancelled paid bookings without it are open refunds, which the script repeats. The provider returns the money of a key only once. A pending booking cannot be cancelled, so a cancellation never races with a charge.
+**Refunds.** Cancellation first commits `cancelled_at`, which frees the time, and then asks for a full refund. `refunded_at` is set after the confirmation. Cancelled paid bookings without it are open refunds, which the command repeats. The provider returns the money of a key only once. A pending booking cannot be cancelled, so a cancellation never races with a charge.
 
-**Provider.** The application depends on `PaymentGatewayInterface`: `isAvailable`, `charge`, `finalize` and `refund`, all safe to repeat with the same key. A real provider must support these, including the blocking of a key or an equal cancellation of a payment. There is no real provider yet. `SimulatedPaymentGateway` serves `APP_ENV` `dev` and `test` and keeps its records in a file; `PaymentGatewayFactory` gives every other environment `UnavailablePaymentGateway`, which rejects paid bookings with `503` before anything is stored. The card is represented by a token. Card numbers never reach the application, and the token is neither stored nor logged.
+**Provider.** The application depends on `PaymentGatewayInterface`: `isAvailable`, `charge`, `finalize` and `refund`, all safe to repeat with the same key. A real provider must support these, including the blocking of a key or an equal cancellation of a payment. There is no real provider yet. `SimulatedPaymentGateway` serves `APP_ENV` `local` and `testing` and keeps its records in a file; `PaymentGatewayFactory` gives every other environment `UnavailablePaymentGateway`, which rejects paid bookings with `503` before anything is stored. The card is represented by a token. Card numbers never reach the application, and the token is neither stored nor logged.
 
 ## 6. Security
 
 | Measure | Design | Why |
 |---|---|---|
-| SQL injection | Native prepared statements (`PDO::ATTR_EMULATE_PREPARES = false`) for every value; sort columns are fixed in code | Input never becomes SQL |
+| SQL injection | Eloquent and the query builder bind every value; raw SQL has only fixed text and placeholders; sort columns are fixed in code | Input never becomes SQL |
 | Passwords | `password_hash()` with `PASSWORD_DEFAULT`, `password_verify()`, rehash when needed | A database leak does not expose plain passwords |
 | Login timing | Verify against a dummy hash when the email is unknown | Reduces account discovery by timing |
-| Session cookie | `HttpOnly`, `Secure`, `SameSite=Lax`, path `/`; strict mode and cookies only | Limits theft and cross-site use |
-| Session fixation | `session_regenerate_id(true)` after login | A known old ID becomes useless |
+| Session cookie | `HttpOnly`, `Secure`, `SameSite=Lax`, path `/`, encrypted with `APP_KEY`; a cookie that cannot be decrypted is ignored | Limits theft and cross-site use |
+| Session fixation | A new session ID after login, and the old session is deleted | A known old ID becomes useless |
 | Session lifetime | 30 minutes idle, 8 hours maximum, checked by the application | Limits the use of a stolen session |
 | CSRF | Section 4.2 | Other sites cannot change data for the user |
-| Accounts | Only an admin creates them; the first admin comes from `bin/create-admin` | One person cannot pass the booking limit with many accounts |
+| Accounts | Only an admin creates them; the first admin comes from `php artisan admin:create` | One person cannot pass the booking limit with many accounts |
 | Session files | Rate limits in the web server (section 6.2) | Slows attempts to fill the disk |
 | Authorization | Checked on the server for every action; the user and role are loaded from the database on each request | Client data is never trusted |
 | Mass assignment | Allowed-field list and readonly DTOs | `role`, `user_id` and `status` cannot be set |
 | XSS | Escape all HTML output; `Content-Security-Policy: default-src 'self'` | Stored text cannot run as script |
 | Headers | `X-Content-Type-Options: nosniff` | Prevents content type guessing |
 | Secrets | Environment variables; `.env.example` is committed, `.env` is not | Secrets stay out of Git |
-| Errors | Generic message to the client; details only in logs | No internal information leaks |
-
-`PDO::ATTR_ERRMODE` is `PDO::ERRMODE_EXCEPTION`. With native prepared statements, each named placeholder is used once per query.
+| Errors | Generic message to the client; details only in logs and, without private data, in Sentry | No internal information leaks |
 
 Registration returns `409 email_taken`, which reveals that an account exists. Only admins see this response.
 
@@ -575,7 +601,7 @@ There are two fixed 15-minute windows: 5 attempts per pair of email and IP addre
 
 The IP address is `REMOTE_ADDR`. `X-Forwarded-For` is read only when `REMOTE_ADDR` is in `TRUSTED_PROXIES`, which is empty by default. Without this setting, all users behind a reverse proxy would share one limit; trusting the header from anyone would let a client choose its address. Each proxy appends the address it saw, so `ClientAddressResolver` reads the header from the end and takes the first address that is not a trusted proxy. It stops at a value that is not an IP address and keeps the last accepted one.
 
-The IP counter is checked first. When it is over the limit, the request fails at once, so a blocked address cannot add a row for each new email. `bin/prune-login-throttles` deletes the rows whose window has ended.
+The IP counter is checked first. When it is over the limit, the request fails at once, so a blocked address cannot add a row for each new email. `login-throttles:prune` deletes the rows whose window has ended.
 
 Each attempt is counted **before** the password check, with one atomic statement, so parallel requests cannot pass the limit:
 
@@ -596,19 +622,33 @@ This design limits guessing from one address. It does not stop an attack on one 
 
 ### 6.2 Session files
 
-A request without a valid session can create a session file. `GET /api/csrf-token` without a cookie creates one, and so does any route that reads the session when the cookie has an unknown ID, because in strict mode PHP starts a new session. PHP's garbage collection removes files that were not used for 8 hours, which does not stop many requests in a shorter time. The limit belongs in the web server, which can reject a request before PHP runs: `deploy/nginx.conf.example` limits all requests per address, and the token endpoint more strictly. The application has no such limit, and a limit per address does not stop many addresses.
+A session starts only for `GET /api/csrf-token`, or for a request with a cookie that the application encrypted. A session is saved only after the API stored its data in it. So only the token endpoint can create session files for a client without a session. Old files are deleted from time to time after 8 hours, which does not stop many requests in a shorter time. The limit belongs in the web server, which can reject a request before PHP runs: `deploy/nginx.conf.example` limits all requests per address, and the token endpoint more strictly. The application has no such limit, and a limit per address does not stop many addresses.
 
 ## 7. Logging and Errors
 
 - The application creates a request ID for each request, returns it in `X-Request-ID` and adds it to every log entry. IDs sent by clients are not used.
-- Logs are JSON lines in `var/log/` with time, level, request ID, method, path, status, duration and user ID.
+- Logs are JSON lines with time, level, request ID, method, path, status, duration and user ID. Laravel writes them to `storage/logs/app.log`, and the errors also to `storage/logs/error.log`, so errors can be read without the access entries.
 - Request bodies, headers and cookies are not logged. Passwords, CSRF tokens and session IDs never appear in logs. Exception traces are logged without argument values (`zend.exception_ignore_args=On`).
-- One error handler converts exceptions into the error format. Unknown exceptions are logged and returned as `500 internal_error`. `display_errors` is off.
+- One exception handler converts exceptions into the error format. Unknown exceptions are logged and returned as `500 internal_error`. Expected refusals are not logged as errors.
 - The log directory is writable only by the application user and group (`0750`, files `0640`). The web server and cron must use compatible users or a shared group; with a shared group that needs write access, use `0770` and files `0660`.
 
-## 8. Command-Line Scripts and Configuration
+### 7.1 Sentry
 
-`bin/complete-bookings` is safe to run repeatedly:
+Sentry gets unexpected exceptions, also those of commands, and the error entries that are not exceptions. It gets them only when a DSN is set.
+
+The Sentry package collects much data by default, so the design does not rely on one switch:
+
+1. `config/sentry.php` turns off the default integrations, which add the URL, headers, cookies, body and IP address, and also breadcrumbs, traces, logs and metrics. These settings are not read from `.env`.
+2. `SentryEventScrubber` runs right before an event leaves the server. It removes the request, the user, breadcrumbs, extra data and contexts, and keeps only the tags `request_id`, `booking_id` and `artisan_command`.
+3. A database error is reduced to its SQLSTATE code, because PostgreSQL puts values of rows into its messages. In other messages, emails, password hashes and long tokens are replaced.
+
+The Sentry package removes its own `command` tag before Laravel reports a failed command, so the application sets `artisan_command` itself. The log handler for Sentry skips the entry `Unhandled exception`, because the exception itself is already sent.
+
+Tests send events through the real package to a local server and check the traffic for private data.
+
+## 8. Commands and Configuration
+
+`php artisan bookings:complete` is safe to run repeatedly:
 
 ```sql
 UPDATE bookings SET completed_at = :completed_at
@@ -616,22 +656,24 @@ WHERE activated_at IS NOT NULL AND cancelled_at IS NULL AND completed_at IS NULL
   AND ends_at <= :now;
 ```
 
-Cron runs it every 5 minutes. A finished booking can therefore stay `active` for a short time. This does not affect the limit or new bookings, because both consider only future times.
+The scheduler runs it every 5 minutes. A finished booking can therefore stay `active` for a short time. This does not affect the limit or new bookings, because both consider only future times.
 
-`bin/reconcile-payments` runs every minute and finishes payments and refunds (section 5.7). It is safe to run repeatedly.
+`payments:reconcile` runs every minute and finishes payments and refunds (section 5.7). It is safe to run repeatedly.
 
-`bin/prune-login-throttles` runs every hour and deletes the login counters whose window has ended. An attempt that restarts a window at the same moment keeps its row, because PostgreSQL checks the condition again after waiting for the row.
+`login-throttles:prune` runs every hour and deletes the login counters whose window has ended. An attempt that restarts a window at the same moment keeps its row, because PostgreSQL checks the condition again after waiting for the row.
 
-`bin/create-admin <email> <name>` creates an admin. It reads the password from standard input, so it is not in the shell history or the process list, and hides the typing on a Unix terminal. It uses the same validation as the API. It works in every `APP_ENV` and never changes an existing account. It exits with code 2 for wrong arguments and 1 for other errors.
+`admin:create <email> <name>` creates an admin. It reads the password from standard input, so it is not in the shell history or the process list, and hides the typing on a Unix terminal. It uses the same validation as the API. It works in every `APP_ENV` and never changes an existing account. It exits with code 2 for wrong arguments and 1 for other errors.
 
-Environment variables: `APP_ENV`, `APP_TIMEZONE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `LOG_PATH`, `SESSION_PATH`, `TRUSTED_PROXIES`, `PAYMENT_LEDGER_PATH`. Integration tests use a separate database and must refuse to run unless `APP_ENV=test` and the database name ends with `_test`.
+`routes/console.php` has the schedule. Cron runs `php artisan schedule:run` every minute.
+
+Environment variables: `APP_ENV`, `APP_KEY`, `ROOMBOOK_TIMEZONE`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`, `DB_SSLMODE`, `SENTRY_LARAVEL_DSN`, `SENTRY_ENVIRONMENT`, `SENTRY_RELEASE`, `LOG_PATH`, `ERROR_LOG_PATH`, `SESSION_FILES`, `CACHE_PATH`, `TRUSTED_PROXIES`, `PAYMENT_LEDGER_PATH`. Integration tests use a separate database and must refuse to run unless `APP_ENV=testing` and the database name ends with `_test`.
 
 ## 9. Testing Strategy
 
 | Level | Scope |
 |---|---|
 | Unit (no database) | `TimeSlot` boundaries (14, 15, 240 and 241 minutes), time zones, `BookingPolicy` with a fake clock (start equal to now, start at and past the horizon, capacity equal to and above the limit), accepted years, the address of the client, the login limit, availability gaps, the price of a booking, the simulated payment provider |
-| Integration (test database) | All endpoints, status codes, error format, permissions, CSRF, protected fields, rate limit, adjacent bookings, rebooking after cancellation, statistics for an empty room and for partial overlap, a trusted and an untrusted proxy, `bin/create-admin`, `bin/prune-login-throttles` and `bin/reconcile-payments` as real processes; every result of a charge and a refund; that the charge runs after the commit and without locks; that the loser of a race is not charged |
+| Integration (test database) | All endpoints, status codes, error format, permissions, CSRF, protected fields, rate limit, adjacent bookings, rebooking after cancellation, statistics for an empty room and for partial overlap, a trusted and an untrusted proxy, `admin:create`, `login-throttles:prune` and `payments:reconcile` as real processes; what is sent to Sentry; every result of a charge and a refund; that the charge runs after the commit and without locks; that the loser of a race is not charged |
 | Concurrency | Section 5.6 |
 
 CI runs PHP_CodeSniffer (PSR-12), PHPStan and PHPUnit with a PostgreSQL service.
@@ -648,7 +690,7 @@ CI runs PHP_CodeSniffer (PSR-12), PHPStan and PHPUnit with a PostgreSQL service.
 | 6 | When can a booking be cancelled? | Only before it starts, also for admins |
 | 7 | Does a meeting in progress count toward the limit? | No |
 | 8 | Does the limit apply to admins? | Yes |
-| 9 | Time zone for `date` and "today" | `APP_TIMEZONE`, default `UTC` |
+| 9 | Time zone for `date` and "today" | `ROOMBOOK_TIMEZONE`, default `UTC` |
 | 10 | Room working hours | None |
 | 11 | Disabling a room or reducing capacity | Existing bookings stay unchanged |
 | 12 | What do users see on the schedule page? | All booked times; titles and owners only for their own bookings |
@@ -662,4 +704,6 @@ CI runs PHP_CodeSniffer (PSR-12), PHPStan and PHPUnit with a PostgreSQL service.
 | 20 | When is a booking charged? | After a pending booking took the time, outside the transaction |
 | 21 | What does a room cost? | A price per hour in the smallest unit of one currency, rounded up for the booking; 0 means free |
 | 22 | What is refunded on cancellation? | The whole amount, if cancelled before the start |
-| 23 | Which payment provider is used? | A simulated one in `dev` and `test`; none elsewhere until a real one is connected |
+| 23 | Which payment provider is used? | A simulated one in `local` and `testing`; none elsewhere until a real one is connected |
+| 24 | Is a framework used? | Laravel since the second version; `Domain` and `Services` do not depend on it |
+| 25 | What does Sentry get? | Errors only, without data of requests, users or rows |

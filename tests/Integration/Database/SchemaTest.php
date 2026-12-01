@@ -2,26 +2,31 @@
 
 declare(strict_types=1);
 
-namespace Roombook\Tests\Integration\Database;
+namespace Tests\Integration\Database;
 
+use Illuminate\Support\Facades\Artisan;
 use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Roombook\Infrastructure\Database\Seeder;
-use Roombook\Tests\Integration\DatabaseTestCase;
+use Tests\Integration\DatabaseTestCase;
 
 final class SchemaTest extends DatabaseTestCase
 {
     public function testMigrationsAreAppliedOnlyOnce(): void
     {
-        self::assertSame([], $this->migrator()->migrate());
-        self::assertSame(count($this->migrator()->files()), $this->rowCount('schema_migrations'));
+        $applied = $this->rowCount('migrations');
+
+        self::assertSame(0, Artisan::call('migrate', ['--force' => true]));
+        // output() empties the buffer, so it is read only once.
+        self::assertStringContainsString('Nothing to migrate', Artisan::output());
+        self::assertSame($applied, $this->rowCount('migrations'));
+        self::assertSame(count(glob(self::ROOT . '/database/migrations/*.php') ?: []), $applied);
     }
 
     public function testSeedCanBeLoadedTwice(): void
     {
-        $seeder = new Seeder($this->pdo, self::ROOT . '/database/seeds/dev.sql');
-        $seeder->seed();
-        $seeder->seed();
+        foreach (['first run', 'second run'] as $run) {
+            self::assertSame(0, Artisan::call('db:seed', ['--force' => true]), $run . ': ' . Artisan::output());
+        }
 
         self::assertSame(3, $this->rowCount('users'));
         self::assertSame(4, $this->rowCount('rooms'));

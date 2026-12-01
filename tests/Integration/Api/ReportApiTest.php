@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-namespace Roombook\Tests\Integration\Api;
+namespace Tests\Integration\Api;
 
+use App\Domain\User\Role;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Roombook\Domain\User\Role;
 
 final class ReportApiTest extends BookingApiTestCase
 {

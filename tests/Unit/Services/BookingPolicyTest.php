@@ -2,22 +2,22 @@
 
 declare(strict_types=1);
 
-namespace Roombook\Tests\Unit\Services;
+namespace Tests\Unit\Services;
 
+use App\Domain\Booking\Booking;
+use App\Domain\Booking\BookingStatus;
+use App\Domain\Booking\Exception\BookingInPastException;
+use App\Domain\Booking\Exception\BookingLimitReachedException;
+use App\Domain\Booking\Exception\BookingTooFarAheadException;
+use App\Domain\Booking\Exception\RoomCapacityExceededException;
+use App\Domain\Booking\Exception\RoomDisabledException;
+use App\Domain\Booking\TimeSlot;
+use App\Domain\Exception\DomainException;
+use App\Domain\Room\Room;
+use App\Services\Booking\BookingPolicy;
 use DateTimeImmutable;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use Roombook\Domain\Booking\Booking;
-use Roombook\Services\Booking\BookingPolicy;
-use Roombook\Domain\Booking\BookingStatus;
-use Roombook\Domain\Booking\Exception\BookingInPastException;
-use Roombook\Domain\Booking\Exception\BookingLimitReachedException;
-use Roombook\Domain\Booking\Exception\BookingTooFarAheadException;
-use Roombook\Domain\Booking\Exception\RoomCapacityExceededException;
-use Roombook\Domain\Booking\Exception\RoomDisabledException;
-use Roombook\Domain\Booking\TimeSlot;
-use Roombook\Domain\Exception\DomainException;
-use Roombook\Domain\Room\Room;
 
 final class BookingPolicyTest extends TestCase
 {

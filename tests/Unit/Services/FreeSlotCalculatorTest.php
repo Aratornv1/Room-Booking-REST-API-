@@ -2,15 +2,15 @@
 
 declare(strict_types=1);
 
-namespace Roombook\Tests\Unit\Services;
+namespace Tests\Unit\Services;
 
+use App\Domain\Time\TimeRange;
+use App\Services\Availability\FreeSlotCalculator;
+use App\Services\CalendarDay;
 use DateTimeImmutable;
 use DateTimeZone;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use Roombook\Services\Availability\FreeSlotCalculator;
-use Roombook\Services\CalendarDay;
-use Roombook\Domain\Time\TimeRange;
 
 final class FreeSlotCalculatorTest extends TestCase
 {

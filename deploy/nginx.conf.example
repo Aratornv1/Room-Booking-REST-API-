@@ -1,10 +1,9 @@
 # Example for nginx with PHP-FPM. Include it in the "http" block, for example as
 # /etc/nginx/conf.d/roombook.conf. Replace the names, the paths and the PHP-FPM address.
 
-# A request without a valid session cookie can create a session file, and many such requests
-# can fill the disk. GET /api/csrf-token creates one without a cookie, and every route that
-# reads the session creates one for an unknown cookie. So all requests have a limit per
-# address, and the token endpoint has a lower one.
+# GET /api/csrf-token creates a session file for every request without a valid cookie, and many
+# such requests can fill the disk. So the token endpoint has a low limit per address, and all
+# requests have a higher one.
 #
 # Users behind one NAT share an address. Raise the limits if they get status 429.
 limit_req_zone $binary_remote_addr zone=roombook_all:10m rate=10r/s;

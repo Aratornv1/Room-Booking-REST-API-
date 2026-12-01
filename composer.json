@@ -1,6 +1,6 @@
 {
     "name": "aratornv1/roombook",
-    "description": "Meeting room booking REST API in plain PHP",
+    "description": "Meeting room booking REST API built with Laravel",
     "type": "project",
     "license": "proprietary",
     "require": {
@@ -8,19 +8,23 @@
         "ext-json": "*",
         "ext-mbstring": "*",
         "ext-pdo": "*",
-        "ext-pdo_pgsql": "*"
+        "ext-pdo_pgsql": "*",
+        "laravel/framework": "^13.17",
+        "sentry/sentry-laravel": "^4.31"
     },
     "autoload": {
         "psr-4": {
-            "Roombook\\": "src/"
+            "App\\": "app/",
+            "Database\\Seeders\\": "database/seeders/"
         }
     },
     "autoload-dev": {
         "psr-4": {
-            "Roombook\\Tests\\": "tests/"
+            "Tests\\": "tests/"
         }
     },
     "config": {
+        "optimize-autoloader": true,
         "platform": {
             "php": "8.5.0"
         },
@@ -29,11 +33,16 @@
     },
     "require-dev": {
         "ext-curl": "*",
-        "phpstan/phpstan": "^2.3",
+        "larastan/larastan": "^3.0",
+        "mockery/mockery": "^1.6",
         "phpunit/phpunit": "^12.5",
         "squizlabs/php_codesniffer": "^4.0"
     },
     "scripts": {
+        "post-autoload-dump": [
+            "Illuminate\\Foundation\\ComposerScripts::postAutoloadDump",
+            "@php artisan package:discover --ansi"
+        ],
         "test": "phpunit",
         "lint": "phpcs",
         "analyse": "phpstan analyse",
@@ -42,9 +51,16 @@
             "@analyse",
             "@test"
         ],
-        "serve": "@php -S localhost:8000 public/index.php"
+        "serve": "@php -S localhost:8000 -t public public/index.php"
     },
     "scripts-descriptions": {
         "serve": "Start the development server on localhost:8000"
-    }
+    },
+    "extra": {
+        "laravel": {
+            "dont-discover": []
+        }
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
 }

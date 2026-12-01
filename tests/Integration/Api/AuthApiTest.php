@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-namespace Roombook\Tests\Integration\Api;
+namespace Tests\Integration\Api;
 
+use App\Domain\User\Role;
 use CurlHandle;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Roombook\Domain\User\Role;
 
 final class AuthApiTest extends ApiTestCase
 {
@@ -23,7 +23,36 @@ final class AuthApiTest extends ApiTestCase
         self::assertStringContainsString('secure', $cookie);
         self::assertStringContainsString('samesite=lax', $cookie);
         self::assertStringContainsString('path=/', $cookie);
-        self::assertSame('no-store', $response->header('Cache-Control'));
+        self::assertSame('no-store, private', $response->header('Cache-Control'));
+    }
+
+    /**
+     * The test client of Laravel removes such a slash, so this needs a real server.
+     */
+    public function testASlashAtTheEndIsAnUnknownRoute(): void
+    {
+        $response = $this->client()->request('GET', '/api/csrf-token/');
+
+        self::assertSame([404, 'route_not_found'], [$response->status, $response->string('error', 'code')]);
+        self::assertNull($response->header('Set-Cookie'));
+    }
+
+    public function testOnlyTheTokenEndpointCreatesSessionFiles(): void
+    {
+        $files = static fn (): int => count(glob(self::$directory . '/sessions/*') ?: []);
+        $before = $files();
+        $unknown = ['Cookie' => 'roombook_session=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'];
+
+        $this->client()->request('POST', '/api/login', '{}', $unknown);
+        $this->client()->request('POST', '/api/logout');
+        $this->client()->request('GET', '/api/rooms', headers: $unknown);
+        $this->client()->request('GET', '/schedule', headers: $unknown);
+
+        self::assertSame($before, $files());
+
+        $this->client()->fetchCsrfToken();
+
+        self::assertSame($before + 1, $files());
     }
 
     public function testTheTokenStaysTheSameWithinASession(): void
@@ -36,7 +65,7 @@ final class AuthApiTest extends ApiTestCase
     public function testAnAdminCreatesAUserAndStaysLoggedIn(): void
     {
         $admin = $this->loggedInAs(Role::Admin);
-        $adminSessionId = $admin->sessionId;
+        $adminSessionId = $this->sessionIdOf($admin);
 
         $response = $admin->request('POST', '/api/register', [
             'name' => ' Alice ',
@@ -50,7 +79,7 @@ final class AuthApiTest extends ApiTestCase
         self::assertSame('user', $response->string('data', 'role'));
         self::assertStringNotContainsString('password', $response->body);
         // The admin does not become the new user.
-        self::assertSame($adminSessionId, $admin->sessionId);
+        self::assertSame($adminSessionId, $this->sessionIdOf($admin));
         self::assertSame(200, $admin->request('GET', '/api/stats/rooms?from=2030-01-01T00:00:00Z'
             . '&to=2030-02-01T00:00:00Z')->status);
 
@@ -181,31 +210,32 @@ final class AuthApiTest extends ApiTestCase
         $this->register('alice@example.com');
         $client = $this->client();
         $guestToken = $client->fetchCsrfToken();
-        $guestId = $client->sessionId;
+        $guestCookie = $client->sessionCookie;
+        $guestId = $this->sessionIdOf($client);
 
         $response = $this->login($client, 'ALICE@example.com', self::PASSWORD);
 
         self::assertSame(200, $response->status, $response->body);
-        self::assertNotSame($guestId, $client->sessionId);
+        self::assertNotSame($guestId, $this->sessionIdOf($client));
         self::assertNotSame($guestToken, $response->string('data', 'csrf_token'));
 
         // The new token is not used yet, so the old one is rejected.
         self::assertSame(403, $client->request('POST', '/api/logout')->status);
 
         $oldSession = $this->client();
-        $oldSession->sessionId = $guestId;
+        $oldSession->sessionCookie = $guestCookie;
         self::assertSame(401, $oldSession->request('POST', '/api/logout')->status);
     }
 
     public function testLogoutEndsTheSession(): void
     {
         $client = $this->loggedInClient();
-        $sessionId = $client->sessionId;
+        $cookie = $client->sessionCookie;
 
         self::assertSame(204, $client->request('POST', '/api/logout')->status);
-        self::assertNull($client->sessionId);
+        self::assertNull($client->sessionCookie);
 
-        $client->sessionId = $sessionId;
+        $client->sessionCookie = $cookie;
         self::assertSame(401, $client->request('POST', '/api/logout')->status);
     }
 
@@ -245,19 +275,21 @@ final class AuthApiTest extends ApiTestCase
     {
         $chosen = str_repeat('b', 32);
         $client = $this->client();
-        $client->sessionId = $chosen;
+        $client->sessionCookie = $chosen;
         $client->fetchCsrfToken();
 
-        self::assertNotSame($chosen, $client->sessionId);
+        self::assertNotSame($chosen, $this->sessionIdOf($client));
     }
 
     public function testAnIdleSessionExpires(): void
     {
         $client = $this->loggedInClient();
-        $file = self::$directory . '/sessions/sess_' . $client->sessionId;
-        $data = (string) file_get_contents($file);
-        $old = (string) (time() - 1801);
-        file_put_contents($file, preg_replace('/(last_seen_at\|i:)\d+/', '${1}' . $old, $data));
+        $file = self::$directory . '/sessions/' . $this->sessionIdOf($client);
+        $data = json_decode((string) file_get_contents($file), true, 16, JSON_THROW_ON_ERROR);
+        self::assertIsArray($data);
+        self::assertArrayHasKey('last_seen_at', $data);
+        $data['last_seen_at'] = time() - 1801;
+        file_put_contents($file, json_encode($data, JSON_THROW_ON_ERROR));
 
         self::assertSame(401, $client->request('POST', '/api/logout')->status);
     }
@@ -381,7 +413,31 @@ final class AuthApiTest extends ApiTestCase
         self::assertSame(2, substr_count($log, (string) $response->header('X-Request-ID')), $log);
         self::assertStringNotContainsString('secret-password-value', $log);
         self::assertStringNotContainsString($token, $log);
-        self::assertStringNotContainsString((string) $client->sessionId, $log);
+        self::assertStringNotContainsString((string) $client->sessionCookie, $log);
+        self::assertStringNotContainsString($this->sessionIdOf($client), $log);
+    }
+
+    public function testAFailedQueryIsLoggedWithoutItsValues(): void
+    {
+        $admin = $this->loggedInAs(Role::Admin);
+        // The insert of the user fails. PostgreSQL puts the whole new row into the error details.
+        $this->pdo->exec("ALTER TABLE users ADD CONSTRAINT users_test_check CHECK (name <> 'Private Name')");
+
+        $response = $admin->request('POST', '/api/register', [
+            'name' => 'Private Name',
+            'email' => 'private@example.com',
+            'password' => self::PASSWORD,
+        ]);
+
+        self::assertSame(500, $response->status, $response->body);
+        $log = $this->serverLog();
+        self::assertStringContainsString('Unhandled exception', $log);
+        // The insert itself failed.
+        self::assertStringContainsString('users_test_check', $log);
+        // The query and the error details had the email and the password hash.
+        self::assertStringNotContainsString('private@example.com', $log);
+        self::assertStringNotContainsString('Private Name', $log);
+        self::assertStringNotContainsString('$2y$', $log);
     }
 
     private function register(string $email): void

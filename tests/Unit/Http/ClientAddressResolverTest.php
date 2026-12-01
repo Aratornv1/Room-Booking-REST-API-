@@ -2,13 +2,12 @@
 
 declare(strict_types=1);
 
-namespace Roombook\Tests\Unit\Http;
+namespace Tests\Unit\Http;
 
+use App\Http\ClientAddressResolver;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use Roombook\Http\ClientAddressResolver;
-use Roombook\Http\Request;
 
 final class ClientAddressResolverTest extends TestCase
 {
@@ -17,10 +16,9 @@ final class ClientAddressResolverTest extends TestCase
     #[DataProvider('requests')]
     public function testFindsTheAddressOfTheClient(string $remote, ?string $forwarded, string $expected): void
     {
-        $headers = $forwarded === null ? [] : ['X-Forwarded-For' => $forwarded];
-        $request = new Request('GET', '/', headers: $headers, remoteAddress: $remote);
+        $resolver = ClientAddressResolver::fromList(self::PROXIES);
 
-        self::assertSame($expected, ClientAddressResolver::fromList(self::PROXIES)->resolve($request));
+        self::assertSame($expected, $resolver->resolve($remote, $forwarded ?? ''));
     }
 
     /**
@@ -40,9 +38,9 @@ final class ClientAddressResolverTest extends TestCase
 
     public function testNoProxyIsTrustedByDefault(): void
     {
-        $request = new Request('GET', '/', headers: ['X-Forwarded-For' => '198.51.100.7'], remoteAddress: '10.0.0.1');
+        $resolved = ClientAddressResolver::fromList('')->resolve('10.0.0.1', '198.51.100.7');
 
-        self::assertSame('10.0.0.1', ClientAddressResolver::fromList('')->resolve($request));
+        self::assertSame('10.0.0.1', $resolved);
     }
 
     public function testRejectsAProxyThatIsNotAnAddress(): void

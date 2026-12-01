@@ -2,13 +2,13 @@
 
 declare(strict_types=1);
 
-namespace Roombook\Tests\Integration;
+namespace Tests\Integration;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 
 /**
- * Runs bin/create-admin as a real process on the test database.
+ * Runs "artisan admin:create" as a real process on the test database.
  */
 final class CreateAdminTest extends DatabaseTestCase
 {
@@ -75,11 +75,11 @@ final class CreateAdminTest extends DatabaseTestCase
     private static function runScript(array $arguments, string $input): array
     {
         $process = proc_open(
-            [PHP_BINARY, (string) realpath(self::ROOT . '/bin/create-admin'), ...$arguments],
+            [PHP_BINARY, (string) realpath(self::ROOT . '/artisan'), 'admin:create', ...$arguments],
             [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
             $pipes,
             null,
-            // Real variables take precedence over .env, so the script uses the test database.
+            // Real variables take precedence over .env, so the command uses the test database.
             self::testEnv(),
         );
 

@@ -2,12 +2,12 @@
 
 declare(strict_types=1);
 
-namespace Roombook\Tests\Integration;
+namespace Tests\Integration;
 
 use RuntimeException;
 
 /**
- * Runs bin/prune-login-throttles as a real process on the test database.
+ * Runs "artisan login-throttles:prune" as a real process on the test database.
  */
 final class PruneLoginThrottlesTest extends DatabaseTestCase
 {
@@ -33,14 +33,14 @@ final class PruneLoginThrottlesTest extends DatabaseTestCase
      */
     private static function runScript(): array
     {
-        // A relative path starts at the project root. The directory var/ is not committed.
-        $log = 'var/log/prune-test-' . bin2hex(random_bytes(6)) . '.log';
+        // A relative path starts at the project root. Log files are not committed.
+        $log = 'storage/logs/prune-test-' . bin2hex(random_bytes(6)) . '.log';
         $process = proc_open(
-            [PHP_BINARY, (string) realpath(self::ROOT . '/bin/prune-login-throttles')],
+            [PHP_BINARY, (string) realpath(self::ROOT . '/artisan'), 'login-throttles:prune'],
             [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
             $pipes,
             null,
-            // Real variables take precedence over .env, so the script uses the test database.
+            // Real variables take precedence over .env, so the command uses the test database.
             array_merge(self::testEnv(), ['LOG_PATH' => $log]),
         );
 
@@ -52,6 +52,7 @@ final class PruneLoginThrottlesTest extends DatabaseTestCase
         fclose($pipes[1]);
         fclose($pipes[2]);
         $exitCode = proc_close($process);
+        self::assertFileExists(self::ROOT . '/' . $log);
         @unlink(self::ROOT . '/' . $log);
 
         return [$exitCode, $output];

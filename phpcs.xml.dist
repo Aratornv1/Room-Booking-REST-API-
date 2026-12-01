@@ -3,11 +3,13 @@
     <arg name="colors"/>
     <arg value="p"/>
     <rule ref="PSR12"/>
-    <file>bin/complete-bookings</file>
-    <file>bin/create-admin</file>
-    <file>bin/migrate</file>
-    <file>bin/prune-login-throttles</file>
+    <file>app</file>
+    <file>artisan</file>
+    <file>bootstrap/app.php</file>
+    <file>bootstrap/providers.php</file>
+    <file>config</file>
+    <file>database</file>
     <file>public</file>
-    <file>src</file>
+    <file>routes</file>
     <file>tests</file>
 </ruleset>

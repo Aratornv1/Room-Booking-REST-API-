@@ -2,15 +2,15 @@
 
 declare(strict_types=1);
 
-namespace Roombook\Tests\Unit\Domain;
+namespace Tests\Unit\Domain;
 
+use App\Domain\Booking\Exception\InvalidTimeSlotException;
+use App\Domain\Booking\TimeSlot;
+use App\Domain\Time\TimeRange;
 use DateTimeImmutable;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use Roombook\Domain\Booking\Exception\InvalidTimeSlotException;
-use Roombook\Domain\Booking\TimeSlot;
-use Roombook\Domain\Time\TimeRange;
 
 final class TimeSlotTest extends TestCase
 {

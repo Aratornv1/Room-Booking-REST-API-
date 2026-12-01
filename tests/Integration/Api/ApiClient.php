@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Roombook\Tests\Integration\Api;
+namespace Tests\Integration\Api;
 
 use CurlHandle;
 use RuntimeException;
@@ -12,7 +12,8 @@ use RuntimeException;
  */
 final class ApiClient
 {
-    public ?string $sessionId = null;
+    /** The value of the session cookie. It is encrypted and changes with every response. */
+    public ?string $sessionCookie = null;
 
     public ?string $csrfToken = null;
 
@@ -65,8 +66,8 @@ final class ApiClient
             $headers += ['X-CSRF-Token' => $this->csrfToken];
         }
 
-        if ($this->sessionId !== null) {
-            $headers += ['Cookie' => 'roombook_session=' . $this->sessionId];
+        if ($this->sessionCookie !== null) {
+            $headers += ['Cookie' => 'roombook_session=' . $this->sessionCookie];
         }
 
         $lines = [];
@@ -112,7 +113,8 @@ final class ApiClient
     {
         foreach ($headers['set-cookie'] ?? [] as $cookie) {
             if (preg_match('/^roombook_session=([^;]*)/', $cookie, $matches) === 1) {
-                $this->sessionId = in_array($matches[1], ['', 'deleted'], true) ? null : $matches[1];
+                // A browser removes a cookie with an age of zero.
+                $this->sessionCookie = stripos($cookie, 'Max-Age=0') !== false ? null : $matches[1];
             }
         }
 

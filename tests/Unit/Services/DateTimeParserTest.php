@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-namespace Roombook\Tests\Unit\Services;
+namespace Tests\Unit\Services;
 
+use App\Support\DateTimeParser;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use Roombook\Services\Validation\DateTimeParser;
 
 final class DateTimeParserTest extends TestCase
 {

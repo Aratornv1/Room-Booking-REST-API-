@@ -1,5 +1,5 @@
 -- Development data only. All users have the password "roombook-dev-password".
--- Safe to run more than once. All times are in UTC.
+-- Safe to run more than once. All times are in UTC. Load it with "php artisan db:seed".
 
 INSERT INTO users (name, email, password_hash, role) VALUES
     ('Admin', 'admin@example.com', '$2y$12$bLgYGMjvl.HuNg1aNtSK4eT1KnTaq8fWgxAZcYf9QKNUFGMUTm4PW', 'admin'),

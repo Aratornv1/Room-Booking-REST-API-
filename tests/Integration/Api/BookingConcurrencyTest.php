@@ -2,13 +2,11 @@
 
 declare(strict_types=1);
 
-namespace Roombook\Tests\Integration\Api;
+namespace Tests\Integration\Api;
 
+use App\Domain\User\Role;
 use CurlHandle;
 use PDO;
-use Roombook\Domain\User\Role;
-use Roombook\Infrastructure\Config\DatabaseConfig;
-use Roombook\Infrastructure\Database\ConnectionFactory;
 
 /**
  * Sends real simultaneous requests. Every request goes to its own server process and uses its
@@ -31,6 +29,7 @@ final class BookingConcurrencyTest extends BookingApiTestCase
         }
 
         $this->locker = null;
+        parent::tearDown();
     }
 
     public function testSimultaneousOverlappingRequestsCreateOneBooking(): void
@@ -285,7 +284,7 @@ final class BookingConcurrencyTest extends BookingApiTestCase
 
     private function secondConnection(): PDO
     {
-        return $this->locker = ConnectionFactory::create(DatabaseConfig::fromEnv(self::testEnv()));
+        return $this->locker = self::newPdo();
     }
 
     private function waitingForALock(): int

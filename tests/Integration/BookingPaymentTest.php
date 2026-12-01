@@ -2,29 +2,18 @@
 
 declare(strict_types=1);
 
-namespace Roombook\Tests\Integration;
+namespace Tests\Integration;
 
+use App\Domain\Booking\Exception\PaymentUnavailableException;
+use App\Domain\Booking\TimeSlot;
+use App\Payment\UnavailablePaymentGateway;
+use App\Services\Booking\BookingCreationService;
+use App\Services\Booking\NewBookingData;
+use App\Services\Payment\PaymentGatewayInterface;
+use App\Services\Payment\PaymentResult;
 use DateTimeImmutable;
+use Illuminate\Support\Facades\DB;
 use PDO;
-use Roombook\Domain\Booking\Exception\PaymentUnavailableException;
-use Roombook\Domain\Booking\TimeSlot;
-use Roombook\Infrastructure\Config\DatabaseConfig;
-use Roombook\Infrastructure\Database\Connection;
-use Roombook\Infrastructure\Database\ConnectionFactory;
-use Roombook\Infrastructure\Database\PdoBookingRepository;
-use Roombook\Infrastructure\Database\PdoPaymentStore;
-use Roombook\Infrastructure\Database\PdoRoomRepository;
-use Roombook\Infrastructure\Database\PdoTransactionManager;
-use Roombook\Infrastructure\Database\PdoUserRepository;
-use Roombook\Infrastructure\Logging\FileLogger;
-use Roombook\Infrastructure\Payment\UnavailablePaymentGateway;
-use Roombook\Infrastructure\SystemClock;
-use Roombook\Services\Booking\BookingCreationService;
-use Roombook\Services\Booking\BookingPolicy;
-use Roombook\Services\Booking\NewBookingData;
-use Roombook\Services\Payment\PaymentGatewayInterface;
-use Roombook\Services\Payment\PaymentResult;
-use Roombook\Services\Payment\PaymentSettlementService;
 use RuntimeException;
 
 /**
@@ -41,12 +30,13 @@ final class BookingPaymentTest extends DatabaseTestCase
 
     public function testTheChargeRunsAfterTheCommitAndWithoutLocks(): void
     {
-        $other = ConnectionFactory::create(DatabaseConfig::fromEnv(self::testEnv()));
+        $other = self::newPdo();
         $gateway = $this->createMock(PaymentGatewayInterface::class);
         $gateway->method('isAvailable')->willReturn(true);
         $gateway->expects(self::once())->method('charge')->willReturnCallback(
             function () use ($other): PaymentResult {
-                self::assertFalse($this->pdo->inTransaction());
+                self::assertSame(0, DB::transactionLevel());
+                self::assertFalse(DB::getPdo()->inTransaction());
                 // Another connection sees the booking and can lock the room at once.
                 $other->exec("SET lock_timeout = '500ms'");
                 $other->beginTransaction();
@@ -92,24 +82,9 @@ final class BookingPaymentTest extends DatabaseTestCase
 
     private function service(PaymentGatewayInterface $gateway): BookingCreationService
     {
-        $connection = new Connection(fn (): PDO => $this->pdo);
-        $clock = new SystemClock();
+        $this->app->instance(PaymentGatewayInterface::class, $gateway);
 
-        return new BookingCreationService(
-            new PdoBookingRepository($connection),
-            new PdoRoomRepository($connection),
-            new PdoUserRepository($connection),
-            new PdoTransactionManager($connection),
-            new BookingPolicy(),
-            $clock,
-            $gateway,
-            new PaymentSettlementService(
-                $gateway,
-                new PdoPaymentStore($connection),
-                $clock,
-                new FileLogger(sys_get_temp_dir() . '/roombook-payment-test.log'),
-            ),
-        );
+        return $this->app->make(BookingCreationService::class);
     }
 
     private static function newBooking(): NewBookingData

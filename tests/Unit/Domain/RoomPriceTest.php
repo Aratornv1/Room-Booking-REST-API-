@@ -2,13 +2,13 @@
 
 declare(strict_types=1);
 
-namespace Roombook\Tests\Unit\Domain;
+namespace Tests\Unit\Domain;
 
+use App\Domain\Booking\TimeSlot;
+use App\Domain\Room\Room;
 use DateTimeImmutable;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use Roombook\Domain\Booking\TimeSlot;
-use Roombook\Domain\Room\Room;
 
 final class RoomPriceTest extends TestCase
 {

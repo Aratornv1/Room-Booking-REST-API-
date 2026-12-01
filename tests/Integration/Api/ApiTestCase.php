@@ -2,11 +2,17 @@
 
 declare(strict_types=1);
 
-namespace Roombook\Tests\Integration\Api;
+namespace Tests\Integration\Api;
 
-use Roombook\Domain\User\Role;
-use Roombook\Tests\Integration\DatabaseTestCase;
+use App\Domain\User\Role;
+use FilesystemIterator;
+use Illuminate\Contracts\Encryption\Encrypter;
+use Illuminate\Cookie\CookieValuePrefix;
+use RecursiveDirectoryIterator;
+use RecursiveIteratorIterator;
 use RuntimeException;
+use SplFileInfo;
+use Tests\Integration\DatabaseTestCase;
 
 /**
  * Runs the application on real PHP servers that use the test database.
@@ -28,6 +34,9 @@ abstract class ApiTestCase extends DatabaseTestCase
     /** @var list<string> */
     private static array $baseUrls = [];
 
+    /** The address of a server that takes the place of Sentry. */
+    private static string $sentryDsn = '';
+
     protected static string $directory = '';
 
     public static function tearDownAfterClass(): void
@@ -43,17 +52,7 @@ abstract class ApiTestCase extends DatabaseTestCase
 
         self::$servers = [];
         self::$baseUrls = [];
-
-        foreach (glob(self::$directory . '/sessions/*') ?: [] as $file) {
-            unlink($file);
-        }
-
-        @rmdir(self::$directory . '/sessions');
-        @unlink(self::$directory . '/server.log');
-        @unlink(self::$directory . '/payments.jsonl');
-        @unlink(self::$directory . '/log/app.log');
-        @rmdir(self::$directory . '/log');
-        @rmdir(self::$directory);
+        self::removeTemporaryDirectory();
     }
 
     protected function setUp(): void
@@ -77,10 +76,23 @@ abstract class ApiTestCase extends DatabaseTestCase
     protected function onServer(ApiClient $client, int $server): ApiClient
     {
         $moved = $this->client($server);
-        $moved->sessionId = $client->sessionId;
+        $moved->sessionCookie = $client->sessionCookie;
         $moved->csrfToken = $client->csrfToken;
 
         return $moved;
+    }
+
+    /**
+     * Returns the session ID that the encrypted cookie of the client holds.
+     */
+    protected function sessionIdOf(ApiClient $client): string
+    {
+        self::assertNotNull($client->sessionCookie);
+        $value = $this->app->make(Encrypter::class)->decrypt(rawurldecode($client->sessionCookie), false);
+        self::assertIsString($value);
+
+        // The value starts with a hash of the cookie name and a "|".
+        return CookieValuePrefix::remove($value);
     }
 
     /**
@@ -136,6 +148,40 @@ abstract class ApiTestCase extends DatabaseTestCase
         return $log . (is_file($applicationLog) ? (string) file_get_contents($applicationLog) : '');
     }
 
+    protected function clearSentryEvents(): void
+    {
+        @unlink(self::$directory . '/sentry.log');
+    }
+
+    /**
+     * Returns everything that reached the stand-in for Sentry, exactly as it was sent.
+     */
+    protected function sentryTraffic(): string
+    {
+        $path = self::$directory . '/sentry.log';
+
+        return is_file($path) ? (string) file_get_contents($path) : '';
+    }
+
+    /**
+     * @return list<array<mixed>> The events that were sent
+     */
+    protected function sentryEvents(): array
+    {
+        $events = [];
+
+        foreach (explode("\n", $this->sentryTraffic()) as $line) {
+            $item = json_decode($line, true);
+
+            // An envelope also has headers. Only an event has a platform and a time.
+            if (is_array($item) && isset($item['platform'], $item['timestamp'])) {
+                $events[] = $item;
+            }
+        }
+
+        return $events;
+    }
+
     protected function clearPaymentRecords(): void
     {
         @unlink(self::$directory . '/payments.jsonl');
@@ -166,17 +212,83 @@ abstract class ApiTestCase extends DatabaseTestCase
         return $payments;
     }
 
+    /**
+     * The files of the application that the servers and the commands of a test share.
+     *
+     * @return array<string, string>
+     */
+    protected static function applicationPaths(): array
+    {
+        return [
+            'SESSION_FILES' => self::$directory . '/sessions',
+            'CACHE_PATH' => self::$directory . '/cache',
+            'LOG_PATH' => self::$directory . '/log/app.log',
+            'ERROR_LOG_PATH' => self::$directory . '/log/error.log',
+            'PAYMENT_LEDGER_PATH' => self::$directory . '/payments.jsonl',
+            'SENTRY_LARAVEL_DSN' => self::$sentryDsn,
+        ];
+    }
+
+    /**
+     * Removes only the directory that startServers() created in the temporary directory.
+     */
+    private static function removeTemporaryDirectory(): void
+    {
+        if (!str_starts_with(self::$directory, sys_get_temp_dir() . '/roombook-test-')) {
+            return;
+        }
+
+        $files = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator(self::$directory, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::CHILD_FIRST,
+        );
+
+        foreach ($files as $file) {
+            if ($file instanceof SplFileInfo) {
+                $file->isDir() ? @rmdir($file->getPathname()) : @unlink($file->getPathname());
+            }
+        }
+
+        @rmdir(self::$directory);
+    }
+
     private static function startServers(): void
     {
         self::$directory = sys_get_temp_dir() . '/roombook-test-' . bin2hex(random_bytes(6));
         mkdir(self::$directory, 0700);
+        mkdir(self::$directory . '/sessions', 0700);
+
+        $collector = self::startPhpServer(
+            [(string) realpath(__DIR__ . '/sentry-collector.php')],
+            ['SENTRY_COLLECTOR_FILE' => self::$directory . '/sentry.log'] + self::testEnv(),
+        );
+        self::$sentryDsn = 'http://public@' . substr($collector, strlen('http://')) . '/1';
 
         for ($number = 0; $number < self::SERVER_COUNT; $number++) {
-            self::startServer($number === self::PROXY_SERVER ? '127.0.0.1' : '');
+            self::$baseUrls[] = self::startServer($number === self::PROXY_SERVER ? '127.0.0.1' : '');
         }
     }
 
-    private static function startServer(string $trustedProxies): void
+    private static function startServer(string $trustedProxies): string
+    {
+        $root = (string) realpath(self::ROOT);
+        // Real variables take precedence over .env, so the server uses the test database.
+        $environment = array_merge(
+            self::testEnv(),
+            self::applicationPaths(),
+            ['TRUSTED_PROXIES' => $trustedProxies],
+        );
+
+        return self::startPhpServer(['-t', $root . '/public', $root . '/public/index.php'], $environment);
+    }
+
+    /**
+     * @param list<string>          $arguments
+     * @param array<string, string> $environment
+     *
+     * @return string The base URL of the server
+     */
+    private static function startPhpServer(array $arguments, array $environment): string
     {
         $socket = stream_socket_server('tcp://127.0.0.1:0');
 
@@ -186,23 +298,14 @@ abstract class ApiTestCase extends DatabaseTestCase
 
         $address = (string) stream_socket_get_name($socket, false);
         fclose($socket);
-
-        $root = (string) realpath(self::ROOT);
         $log = ['file', self::$directory . '/server.log', 'a'];
-        // Real variables take precedence over .env, so the server uses the test database.
-        $environment = array_merge(self::testEnv(), [
-            'SESSION_PATH' => self::$directory . '/sessions',
-            'LOG_PATH' => self::$directory . '/log/app.log',
-            'TRUSTED_PROXIES' => $trustedProxies,
-            'PAYMENT_LEDGER_PATH' => self::$directory . '/payments.jsonl',
-        ]);
         unset($environment['PHP_CLI_SERVER_WORKERS']);
 
         $server = proc_open(
-            [PHP_BINARY, '-S', $address, $root . '/public/index.php'],
+            [PHP_BINARY, '-S', $address, ...$arguments],
             [1 => $log, 2 => $log],
             $pipes,
-            $root,
+            (string) realpath(self::ROOT),
             $environment,
         );
 
@@ -211,7 +314,6 @@ abstract class ApiTestCase extends DatabaseTestCase
         }
 
         self::$servers[] = $server;
-        self::$baseUrls[] = 'http://' . $address;
 
         for ($attempt = 0; $attempt < 100; $attempt++) {
             $connection = @stream_socket_client('tcp://' . $address);
@@ -219,7 +321,7 @@ abstract class ApiTestCase extends DatabaseTestCase
             if ($connection !== false) {
                 fclose($connection);
 
-                return;
+                return 'http://' . $address;
             }
 
             usleep(50_000);

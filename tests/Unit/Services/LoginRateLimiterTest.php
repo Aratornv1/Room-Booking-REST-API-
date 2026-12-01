@@ -2,16 +2,16 @@
 
 declare(strict_types=1);
 
-namespace Roombook\Tests\Unit\Services;
+namespace Tests\Unit\Services;
 
+use App\Services\Auth\Exception\TooManyLoginAttemptsException;
+use App\Services\Auth\LoginRateLimiter;
+use App\Services\Auth\LoginThrottleRepositoryInterface;
+use App\Services\Auth\ThrottleState;
+use App\Services\ClockInterface;
 use ArrayObject;
 use DateTimeImmutable;
 use PHPUnit\Framework\TestCase;
-use Roombook\Services\Auth\Exception\TooManyLoginAttemptsException;
-use Roombook\Services\Auth\LoginRateLimiter;
-use Roombook\Services\Auth\LoginThrottleRepositoryInterface;
-use Roombook\Services\Auth\ThrottleState;
-use Roombook\Services\ClockInterface;
 
 final class LoginRateLimiterTest extends TestCase
 {

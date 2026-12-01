@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace Roombook\Tests\Integration\Api;
+namespace Tests\Integration\Api;
 
-use Roombook\Domain\User\Role;
+use App\Domain\User\Role;
 use RuntimeException;
 
 /**
@@ -226,28 +226,23 @@ final class PaymentApiTest extends BookingApiTestCase
     }
 
     /**
-     * Runs bin/reconcile-payments as a real process on the same database and records.
+     * Runs "artisan payments:reconcile" as a real process on the same database and records.
      *
-     * @return string The report of the script
+     * @return string The report of the command
      */
     private function reconcile(): string
     {
-        // A relative path starts at the project root. The directory var/ is not committed.
-        $log = 'var/log/reconcile-test-' . bin2hex(random_bytes(6)) . '.log';
         $process = proc_open(
-            [PHP_BINARY, (string) realpath(self::ROOT . '/bin/reconcile-payments')],
+            [PHP_BINARY, (string) realpath(self::ROOT . '/artisan'), 'payments:reconcile'],
             [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
             $pipes,
             null,
-            // Real variables take precedence over .env, so the script uses the test database.
-            array_merge(self::testEnv(), [
-                'LOG_PATH' => $log,
-                'PAYMENT_LEDGER_PATH' => self::$directory . '/payments.jsonl',
-            ]),
+            // Real variables take precedence over .env, so the command uses the test database.
+            array_merge(self::testEnv(), self::applicationPaths()),
         );
 
         if ($process === false) {
-            throw new RuntimeException('Cannot start the script.');
+            throw new RuntimeException('Cannot start the command.');
         }
 
         $output = (string) stream_get_contents($pipes[1]);
@@ -255,15 +250,6 @@ final class PaymentApiTest extends BookingApiTestCase
         fclose($pipes[1]);
         fclose($pipes[2]);
         $exitCode = proc_close($process);
-
-        if (is_file(self::ROOT . '/' . $log)) {
-            file_put_contents(
-                self::$directory . '/server.log',
-                (string) file_get_contents(self::ROOT . '/' . $log),
-                FILE_APPEND,
-            );
-            unlink(self::ROOT . '/' . $log);
-        }
 
         self::assertSame(0, $exitCode, $output . $errors);
         // The report is the last line. PHP can print warnings about its own settings first.

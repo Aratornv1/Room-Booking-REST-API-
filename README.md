@@ -1,6 +1,6 @@
 # roombook
 
-A REST API for booking meeting rooms without double booking, written in plain PHP with PostgreSQL, without frameworks or an ORM.
+A REST API for booking meeting rooms without double booking, built with Laravel and PostgreSQL.
 
 ## Goal
 
@@ -16,18 +16,19 @@ Two users must never be able to book the same room for overlapping time, even if
 - Paid rooms: payment, refund on cancellation and a simulated payment provider for development
 - Room statistics for admins
 - An HTML page with today's schedule
+- Error reporting to Sentry without private data
 
 ## Tech Stack
 
-- PHP ^8.5
-- PostgreSQL 15+ through PDO
-- Composer with PSR-4 autoloading
-- PHPUnit, PHPStan and PHP_CodeSniffer (PSR-12) for development
+- PHP ^8.5 and Laravel 13
+- PostgreSQL 15+
+- Sentry (`sentry/sentry-laravel`), optional at run time
+- PHPUnit, PHPStan with Larastan, and PHP_CodeSniffer (PSR-12) for development
 
 ## Requirements
 
-- Linux (or WSL)
-- PHP ^8.5 (8.5 or a newer 8.x version) with the `json`, `mbstring`, `pdo` and `pdo_pgsql` extensions
+- Linux or WSL for a server. The tests also run on Windows
+- PHP ^8.5 (8.5 or a newer 8.x version) with the `curl`, `mbstring`, `openssl`, `pdo` and `pdo_pgsql` extensions
 - Composer 2
 - PostgreSQL 15 or newer
 
@@ -38,9 +39,20 @@ git clone https://github.com/Aratornv1/Room-Booking-REST-API-.git
 cd Room-Booking-REST-API-
 composer install
 cp .env.example .env
+php artisan key:generate
 ```
 
 Then set the database values in `.env`. Never commit this file. Real environment variables take precedence over the file.
+
+`APP_KEY` encrypts the session cookie. Keep it secret. A new key ends all sessions. The web server and the scheduler must be able to write to `storage/` and `bootstrap/cache/`.
+
+### Moving From the Version Without Laravel
+
+The new version needs an **empty database**: its migrations cannot upgrade the old schema, and there is no tool to move the data. In `.env`, `DB_NAME` is now `DB_DATABASE`, `DB_USER` is `DB_USERNAME`, `APP_TIMEZONE` is `ROOMBOOK_TIMEZONE`, `SESSION_PATH` is `SESSION_FILES`, `APP_ENV=dev` is `local`, and `APP_KEY` is new. Add an empty line `APP_KEY=` to your old `.env`, then run `php artisan key:generate`: the command only fills in an existing line. Replace the old crontab lines. The URLs, the JSON of the responses and the error codes did not change. These details did:
+
+- `Cache-Control` is `no-store, private`.
+- A `GET` route also answers `HEAD`, and the `Allow` header of a `405` lists it.
+- The session cookie is encrypted, so clients log in again.
 
 ## Database Setup
 
@@ -56,27 +68,27 @@ sudo -u postgres psql -c "REVOKE CONNECT, TEMPORARY ON DATABASE roombook, roombo
 Set `DB_PASSWORD` in `.env`, then apply the migrations:
 
 ```bash
-bin/migrate          # apply missing migrations
-bin/migrate --seed   # also load development data
+php artisan migrate          # apply missing migrations
+php artisan migrate --seed   # also load development data
 ```
 
-Both commands are safe to run again. The migrations enable the `btree_gist` extension.
+Both commands are safe to run again. The migrations enable the `btree_gist` extension. With `APP_ENV=production`, add `--force`.
 
-Seed data works only when `APP_ENV` is `dev` or `test`. It creates the users `admin@example.com` (admin), `alice@example.com` and `bob@example.com`, all with the password `roombook-dev-password`. Sample bookings are dated relative to the day of the first seeding. Never load this data in production.
+Seed data works only when `APP_ENV` is `local` or `testing`. It creates the users `admin@example.com` (admin), `alice@example.com` and `bob@example.com`, all with the password `roombook-dev-password`. Sample bookings are dated relative to the day of the first seeding. Never load this data in production.
 
 ### First Admin
 
 Only an admin can create accounts, so create the first admin on the server:
 
 ```bash
-bin/create-admin admin@company.example "Admin Name"
+php artisan admin:create admin@company.example "Admin Name"
 # Password:
 # Created the admin admin@company.example.
 ```
 
-The password is read from standard input, never from an argument, so it does not appear in the shell history or in the process list. On Windows, the typed password is visible. The script also works in production. It does not change an existing account.
+The password is read from standard input, never from an argument, so it does not appear in the shell history or in the process list. On Windows, the typed password is visible. The command also works in production. It does not change an existing account.
 
-To change the schema, add a new file `database/migrations/NNNN_description.sql`. Do not edit applied files, and do not use `BEGIN` or `COMMIT` in them.
+To change the schema, add a new migration with `php artisan make:migration`. Do not edit applied files. Write constraints and triggers in SQL, as the existing migrations do.
 
 ## Database Schema
 
@@ -87,13 +99,11 @@ To change the schema, add a new file `database/migrations/NNNN_description.sql`.
 | `bookings` | Room, owner, title, time in UTC, the times of its state changes, who cancelled, and the payment |
 | `booking_attendees` | Email addresses invited to a booking; the owner counts as an attendee but is not stored here |
 | `login_throttles` | Counters for login rate limiting |
-| `schema_migrations` | Applied migration versions |
+| `migrations` | Applied migrations |
 
 An exclusion constraint rejects overlapping bookings of one room that hold their time: the active and the pending ones. A trigger rejects a fourth future one of a user. Check constraints limit the duration to 15 minutes to 4 hours and reject impossible combinations of the state and payment fields.
 
 There is no status column. A booking is cancelled if `cancelled_at` is set, completed if `completed_at` is set, and failed if `payment_failed_at` is set. Without those, it is active if `activated_at` is set, and pending if not.
-
-Migration `0006` removes the `status` column, so the old code does not work with the new schema, and the new code does not work with the old one. Stop the application while you update it and run `bin/migrate`, and back up the database first. Earlier completed bookings get the end of the meeting as `completed_at`, because the real time is not known. Migration `0007` adds the payments. Earlier rooms and bookings stay free.
 
 ## Running the Application
 
@@ -101,7 +111,7 @@ Migration `0006` removes the `status` column, so the old code does not work with
 composer serve
 ```
 
-The development server listens on `http://localhost:8000`. It is for local development only. Session files are stored in `var/sessions/`, or in `SESSION_PATH` if it is set. This directory must be writable and private to the application user.
+The development server listens on `http://localhost:8000`. It is for local development only. Session files are stored in `storage/framework/sessions/`, or in `SESSION_FILES` if it is set. This directory must be writable and private to the application user.
 
 The session cookie is `Secure`. Use HTTPS outside local development. Clients differ in whether they send such a cookie to `http://localhost`.
 
@@ -250,11 +260,11 @@ A booking of a paid room needs `payment_token` in `POST /api/bookings`. The toke
 
 The charge is not part of the transaction: a rollback cannot return money, a retry after a deadlock would charge twice, and other requests would wait for the bank while the room is locked. Every payment has its own key, so the provider does not take money twice for it.
 
-If the answer is lost or the process stops, `bin/reconcile-payments` asks the provider about pending bookings that are older than 2 minutes. If the provider has no charge, it also blocks the key, so a late request cannot take money for a time that was freed.
+If the answer is lost or the process stops, `payments:reconcile` asks the provider about pending bookings that are older than 2 minutes. If the provider has no charge, it also blocks the key, so a late request cannot take money for a time that was freed.
 
-Cancelling a paid booking returns the whole amount. The time is free at once. `refunded_at` is set when the provider confirms the refund; until then `bin/reconcile-payments` tries again. A pending booking cannot be cancelled.
+Cancelling a paid booking returns the whole amount. The time is free at once. `refunded_at` is set when the provider confirms the refund; until then `payments:reconcile` tries again. A pending booking cannot be cancelled.
 
-**There is no real payment provider yet.** With `APP_ENV` `dev` or `test`, a simulated one takes no money and keeps its records in `PAYMENT_LEDGER_PATH` (default `var/payments/ledger.jsonl`). With any other `APP_ENV`, a booking of a paid room gets `503` `payment_unavailable`. Never run a public server with `APP_ENV=dev`: everyone could book paid rooms for free.
+**There is no real payment provider yet.** With `APP_ENV` `local` or `testing`, a simulated one takes no money and keeps its records in `PAYMENT_LEDGER_PATH` (default `storage/app/private/payments/ledger.jsonl`). With any other `APP_ENV`, a booking of a paid room gets `503` `payment_unavailable`. Never run a public server with `APP_ENV=local`: everyone could book paid rooms for free.
 
 | Test token | Effect |
 |---|---|
@@ -273,7 +283,7 @@ To connect a real provider, implement `PaymentGatewayInterface` and return it fr
 {"data":{"room_id":1,"date":"2030-12-01","timezone":"UTC","is_active":true,"free_slots":[{"starts_at":"2030-12-01T00:00:00Z","ends_at":"2030-12-01T10:00:00Z"},{"starts_at":"2030-12-01T11:00:00Z","ends_at":"2030-12-02T00:00:00Z"}]}}
 ```
 
-`date` is a day in `APP_TIMEZONE` (default `UTC`). Rooms are open around the clock. Past time and gaps shorter than 15 minutes are left out. A disabled room has no free slots. A day that starts more than 90 days from now has none either. On the last day within that limit, a free slot can reach past it, but a booking cannot start there. The result does not reserve time.
+`date` is a day in `ROOMBOOK_TIMEZONE` (default `UTC`). Rooms are open around the clock. Past time and gaps shorter than 15 minutes are left out. A disabled room has no free slots. A day that starts more than 90 days from now has none either. On the last day within that limit, a free slot can reach past it, but a booking cannot start there. The result does not reserve time.
 
 ### Statistics
 
@@ -287,7 +297,7 @@ The period is at most 366 days. Active and completed bookings that overlap it ar
 
 ### Schedule Page
 
-`GET /schedule` is an HTML page with today's active and completed bookings by room, in `APP_TIMEZONE`. Everyone who is logged in sees the booked times. Titles and owner names are shown to the owner and admins only. There is no login form: log in through `POST /api/login` from the same browser, for example with the developer console while `/schedule` is open:
+`GET /schedule` is an HTML page with today's active and completed bookings by room, in `ROOMBOOK_TIMEZONE`. Everyone who is logged in sees the booked times. Titles and owner names are shown to the owner and admins only. There is no login form: log in through `POST /api/login` from the same browser, for example with the developer console while `/schedule` is open:
 
 ```js
 const { data } = await (await fetch('/api/csrf-token')).json();
@@ -313,15 +323,16 @@ Deadlocks and serialization failures are retried up to 3 times. A lock wait long
 
 | Measure | Why |
 |---|---|
-| Prepared statements for all values | Input never becomes SQL |
+| Eloquent and the query builder bind all values | Input never becomes SQL |
 | `password_hash()` and `password_verify()` | Plain passwords are never stored |
-| `HttpOnly`, `Secure`, `SameSite=Lax` session cookie, strict mode | Limits theft and cross-site use of the session |
+| `HttpOnly`, `Secure`, `SameSite=Lax`, encrypted session cookie | Limits theft and cross-site use of the session |
 | New session ID after login | Prevents session fixation |
 | Sessions end after 30 idle minutes or 8 hours | Limits the use of a stolen session |
 | CSRF token on every request that changes data, also login | Other sites cannot act for the user |
 | Only an admin creates accounts | One person cannot pass the booking limit with many accounts |
 | `X-Forwarded-For` is read only from the proxies in `TRUSTED_PROXIES` | A client cannot choose the address that the login limit counts |
 | A blocked address adds no new login counters, and a scheduled task deletes old ones | Slows the growth of the counter table |
+| A session starts only for `GET /api/csrf-token` or a cookie that the application made | Other requests cannot create session files |
 | Rate limits in the web server | Slows attempts to fill the disk with session files |
 | 5 login attempts per email and IP, 20 per IP, in 15 minutes; successful logins count toward the IP limit | Slows password guessing, also with parallel requests |
 | Unknown fields are rejected | A client cannot set protected values |
@@ -331,6 +342,7 @@ Deadlocks and serialization failures are retried up to 3 times. A lock wait long
 | Internal errors are hidden from clients | No internal details leak |
 | All HTML output is escaped, with a `default-src 'self'` Content Security Policy | Stored text cannot run as script |
 | Secrets come from environment variables; `.env` is not committed | Passwords stay out of the repository |
+| Sentry gets errors only, filtered before they leave the server | Private data stays on the server |
 | Logs never contain request bodies, headers, passwords, tokens or session IDs | A leaked log does not give access to accounts |
 
 ## Deployment
@@ -349,60 +361,69 @@ Keep the value empty if nginx runs PHP through FastCGI, because PHP then gets th
 
 ### Rate Limits
 
-A request without a valid session can create a session file: `GET /api/csrf-token` without a cookie, and every route that reads the session with an unknown cookie. PHP deletes session files that were not used for 8 hours, but many requests in a shorter time can fill the disk. The application does not limit these requests, so limit them in the web server. [deploy/nginx.conf.example](deploy/nginx.conf.example) allows 10 requests per second from one address, and 20 per minute to the token endpoint, each with a short burst. A rejected request gets status 429 from nginx, without the JSON error format. A limit per address does not stop an attacker who uses many addresses.
+`GET /api/csrf-token` creates a session file for every request without a valid cookie. Other requests do not create one. Files that were not used for 8 hours are deleted from time to time, but many requests in a shorter time can fill the disk. The application does not limit these requests, so limit them in the web server. [deploy/nginx.conf.example](deploy/nginx.conf.example) allows 10 requests per second from one address, and 20 per minute to the token endpoint, each with a short burst. A rejected request gets status 429 from nginx, without the JSON error format. A limit per address does not stop an attacker who uses many addresses.
 
 ## Scheduled Tasks
 
-`bin/complete-bookings` sets `completed_at` of active bookings that have ended. It is safe to run repeatedly:
+| Command | Runs | What it does |
+|---|---|---|
+| `php artisan bookings:complete` | every 5 minutes | Sets `completed_at` of active bookings that have ended |
+| `php artisan payments:reconcile` | every minute | Finishes payments without an answer and repeats refunds that were not confirmed |
+| `php artisan login-throttles:prune` | every hour | Deletes the login counters whose 15-minute window has ended |
 
-```bash
-bin/complete-bookings
-# Completed bookings: 2
-```
+All of them are safe to run repeatedly. A finished booking can stay `active` for a few minutes. This does not affect new bookings or the limit, which look only at future times. An `unresolved` payment in the report of `payments:reconcile` means that the provider could not be reached or did not confirm a refund. If the number stays above 0, check the error log.
 
-Run it every 5 minutes. A finished booking can stay `active` for a few minutes. This does not affect new bookings or the limit, which look only at future times.
-
-`bin/reconcile-payments` finishes payments without an answer and repeats refunds that were not confirmed. It is safe to run repeatedly. Run it every minute:
-
-```bash
-bin/reconcile-payments
-# Activated: 1, failed: 0, refunded: 0, unresolved: 0
-```
-
-An `unresolved` payment means that the provider could not be reached or did not confirm a refund. If the number stays above 0, check the `error` entries of the log.
-
-`bin/prune-login-throttles` deletes the login counters whose 15-minute window has ended. Run it every hour:
-
-```bash
-bin/prune-login-throttles
-# Deleted login counters: 12
-```
-
-For cron, open `crontab -e` as the application user and add the lines from [deploy/crontab.example](deploy/crontab.example) with the real path. The scripts read `.env` from the project directory, so they work with the empty environment of cron. They exit with code 1 on failure and write the error to standard error.
+Laravel's scheduler runs them. Open `crontab -e` as the application user and add the line from [deploy/crontab.example](deploy/crontab.example) with the real path. `php artisan schedule:list` shows the next runs. The commands read `.env` from the project directory, so they work with the empty environment of cron. A command that fails exits with a code other than 0 and writes the error to the log and to Sentry.
 
 ## Logging
 
-The application writes JSON lines to `LOG_PATH` (default `var/log/app.log`). Every request gets one entry with the request ID, method, path, status, duration and user ID. Unexpected errors add an entry with the same request ID and a stack trace without argument values. The request ID is also in the `X-Request-ID` response header.
+The application writes JSON lines to `LOG_PATH` (default `storage/logs/app.log`). Every request gets one entry with the request ID, method, path, status, duration and user ID. Unexpected errors add an entry with the same request ID and a stack trace without argument values. The request ID is also in the `X-Request-ID` response header.
 
 ```json
 {"time":"2030-12-01T10:00:00Z","level":"info","message":"Request handled","request_id":"4f9c0d6a1b2e8f7a9c3d5e1f0a2b4c6d","method":"POST","path":"/api/bookings","status":201,"duration_ms":12,"user_id":2}
 ```
 
-A payment without an answer adds the `error` entry `Payment result unknown`, and an unconfirmed refund adds `Refund not confirmed`, both with the booking ID.
+**Errors also have their own file**, `error.log` next to the main log, or `ERROR_LOG_PATH`. A payment without an answer adds the error `Payment result unknown`, and an unconfirmed refund adds `Refund not confirmed`, both with the booking ID.
 
-Request bodies, headers, cookies and query strings are never logged. Messages of unexpected exceptions are logged, so code must not put secrets into them. If the file cannot be written, entries go to the PHP error log.
+Request bodies, headers, cookies and query strings are never logged. For a database error, the log has only the first line of the message: the query and the next lines can have the values of a row, such as an email or a password hash. Messages of other unexpected exceptions are logged, so code must not put secrets into them. If a file cannot be written, entries go to the PHP error log.
 
 ### Permissions
 
-The application creates the log directory with mode `750` and the file with `640`. If the web server and cron run as different users, give them a shared group that can write both:
+The application creates the log directory with mode `750` and a new log file with `640`. If the web server and cron run as different users, give them a shared group that can write both:
 
 ```bash
-sudo chgrp -R <shared-group> var/log
-sudo chmod 2770 var/log
-sudo chmod 660 var/log/app.log
+sudo chgrp -R <shared-group> storage bootstrap/cache
+sudo find storage bootstrap/cache -type d -exec chmod 2770 {} +
+sudo chmod 660 storage/logs/*.log
 ```
 
-The set-group-ID bit keeps the group on new files. The application creates a new file with mode `640`, so after deleting or rotating the log, create the new file with mode `660` first.
+The set-group-ID bit keeps the group on new files. The application creates a new log file with mode `640`, so after deleting or rotating a log, create the new file with mode `660` first.
+
+## Sentry
+
+Set the DSN of your Sentry project in `.env`, then send a test event:
+
+```ini
+SENTRY_LARAVEL_DSN=https://<key>@<organization>.ingest.sentry.io/<project>
+```
+
+```bash
+php artisan sentry:test
+```
+
+Without a DSN nothing is sent. Three kinds of events are sent:
+
+- unexpected errors, which give status `500`
+- failures of Artisan commands, also of scheduled ones
+- errors of the log that are not exceptions, such as `Payment result unknown`
+
+Refusals that are a normal answer, such as `401`, `402`, `404`, `409`, `422` and `503`, are not sent.
+
+**An event has** the exception class and stack trace without argument values, the message, the environment, the route pattern, and the tags `request_id`, `booking_id` or `artisan_command`. With the request ID you find the matching entries in the local log.
+
+**An event does not have** the URL, query string, headers, cookies, request body, IP address, user, breadcrumbs, SQL, or the host name. A database error is sent only as its code, such as `Database error (SQLSTATE 23505)`. In other messages, emails, password hashes and long tokens are replaced. `App\Monitoring\SentryEventScrubber` removes all of this right before an event leaves the server, and the privacy settings are fixed in `config/sentry.php`, not in `.env`. Traces, logs and metrics are off. The replacement of text in messages covers only those patterns, so code must not put other private data into exception messages.
+
+An event is sent while the request waits, for at most about 2 seconds, so an outage of Sentry does not stop the application. The tests send their events to a local server and check what arrives.
 
 ## Tests and Code Quality
 
@@ -415,25 +436,32 @@ composer check     # all of the above
 
 GitHub Actions runs the same checks on pull requests and on `main`, with PHP 8.5 and PostgreSQL 15 and 18. In CI a skipped test fails the run.
 
-Integration tests need the `curl` PHP extension, Linux and a separate database. They start several local PHP servers. They **delete all its data**. Create the file `.env.test`, which Git ignores:
+Integration tests need a separate database. They start several local PHP servers. They **delete all its data**. Create the file `.env.testing`, which Git ignores:
 
 ```bash
-(umask 077; sed -e 's/^APP_ENV=.*/APP_ENV=test/' -e 's/^DB_NAME=.*/DB_NAME=roombook_test/' .env > .env.test)
+(umask 077; sed -e 's/^APP_ENV=.*/APP_ENV=testing/' -e 's/^DB_DATABASE=.*/DB_DATABASE=roombook_test/' .env > .env.testing)
 ```
 
-Without this file the integration tests are skipped. They run only when `APP_ENV` is `test` and the database name ends with `_test`. Real environment variables take precedence over the file, so do not export `DB_*` variables for another database in the same shell.
+Without a database name, the integration tests are skipped. They run only when `APP_ENV` is `testing` and the database name ends with `_test`. Real environment variables take precedence over the file, so do not export `DB_*` variables for another database in the same shell. The tests never read `.env` themselves, and they never send events to your Sentry project.
 
 ## Project Structure
 
 ```
-public/      Single web entry point
-src/         Domain, Services (logic, validation, rendering), Infrastructure and Http layers;
-             Factory wires them together
-database/    SQL migrations, seed data and the query plan script
-bin/         Command-line scripts
-deploy/      Cron and nginx examples
-tests/       Unit and integration tests
-docs/        Design, debugging, query plans and Xdebug notes
+app/Domain/        Entities, value objects, domain exceptions and repository interfaces
+app/Services/      Business rules and use cases, without the framework
+app/Repositories/  Eloquent and query builder implementations
+app/Models/        Eloquent models
+app/Http/          Controllers, form requests, middleware and the session
+app/Rules/         Validation rules
+app/Exceptions/    The error format of the API
+app/Console/       Artisan commands
+app/Monitoring/    Sentry
+routes/            API routes and the schedule
+database/          Migrations, seed data and the query plan script
+config/            Laravel configuration
+deploy/            Cron and nginx examples
+tests/             Unit and integration tests
+docs/              Design, debugging, query plans and Xdebug notes
 ```
 
 More documentation: [design](docs/design.md), [debugging notes](docs/debugging.md), [query plans](docs/explain.md) and [Xdebug setup](docs/xdebug.md).
