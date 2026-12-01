@@ -8,11 +8,12 @@ use DateTimeZone;
 use Roombook\Domain\User\UserRepositoryInterface;
 use Roombook\Factory\Controller\AuthControllerFactory;
 use Roombook\Factory\Controller\AvailabilityControllerFactory;
-use Roombook\Factory\Controller\BookingQueryControllerFactory;
 use Roombook\Factory\Controller\CancelBookingControllerFactory;
 use Roombook\Factory\Controller\CreateBookingControllerFactory;
+use Roombook\Factory\Controller\ListBookingsControllerFactory;
 use Roombook\Factory\Controller\RoomControllerFactory;
 use Roombook\Factory\Controller\ScheduleControllerFactory;
+use Roombook\Factory\Controller\ShowBookingControllerFactory;
 use Roombook\Factory\Controller\StatisticsControllerFactory;
 use Roombook\Http\ControllerSet;
 use Roombook\Infrastructure\Database\Connection;
@@ -42,7 +43,8 @@ final readonly class ControllerFactory
             AuthControllerFactory::create($this->connection, $this->users, $this->session, $this->clock),
             RoomControllerFactory::create($rooms),
             CreateBookingControllerFactory::create($this->connection, $rooms, $this->users, $this->clock),
-            BookingQueryControllerFactory::create($this->connection),
+            ListBookingsControllerFactory::create($this->connection),
+            ShowBookingControllerFactory::create($this->connection),
             CancelBookingControllerFactory::create($this->connection, $this->clock),
             AvailabilityControllerFactory::create($this->connection, $rooms, $this->clock, $this->timeZone),
             StatisticsControllerFactory::create($this->connection),
