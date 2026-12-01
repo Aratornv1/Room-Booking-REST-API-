@@ -44,7 +44,7 @@ A controller only connects these parts: it validates the input, calls a service 
 | Type | Kind | Notes |
 |---|---|---|
 | `Role` | enum | `user`, `admin` |
-| `BookingStatus` | enum | `active`, `cancelled`, `completed` |
+| `BookingStatus` | enum | `active`, `cancelled`, `completed`; not stored, `Booking::status()` derives it from the times |
 | `TimeSlot` | readonly value object | A valid booking interval |
 | `TimeRange` | readonly value object | Any interval with `end > start`; used for free slots, the schedule day and the statistics period |
 | `BookingPolicy` | service in `Services/Booking/` | Rules that need context: start in the future and at most 90 days ahead, capacity, booking limit |
@@ -95,23 +95,25 @@ CREATE TABLE bookings (
     title        VARCHAR(200) NOT NULL,
     starts_at    TIMESTAMPTZ  NOT NULL,
     ends_at      TIMESTAMPTZ  NOT NULL,
-    status       VARCHAR(10)  NOT NULL DEFAULT 'active'
-                 CHECK (status IN ('active', 'cancelled', 'completed')),
     created_at   TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    activated_at TIMESTAMPTZ  NOT NULL DEFAULT now(),
     cancelled_at TIMESTAMPTZ,
     cancelled_by BIGINT       REFERENCES users (id) ON DELETE RESTRICT,
+    completed_at TIMESTAMPTZ,
 
     CONSTRAINT bookings_duration CHECK (
         ends_at - starts_at BETWEEN INTERVAL '15 minutes' AND INTERVAL '4 hours'
     ),
     CONSTRAINT bookings_cancellation CHECK (
-        (status = 'cancelled') = (cancelled_at IS NOT NULL)
-        AND (status = 'cancelled') = (cancelled_by IS NOT NULL)
+        (cancelled_at IS NULL) = (cancelled_by IS NULL)
+    ),
+    CONSTRAINT bookings_one_final_state CHECK (
+        cancelled_at IS NULL OR completed_at IS NULL
     ),
     CONSTRAINT bookings_no_overlap EXCLUDE USING gist (
         room_id WITH =,
         tstzrange(starts_at, ends_at, '[)') WITH &&
-    ) WHERE (status = 'active')
+    ) WHERE (cancelled_at IS NULL AND completed_at IS NULL)
 );
 
 CREATE TABLE booking_attendees (
@@ -129,16 +131,26 @@ CREATE TABLE login_throttles (
 
 The trigger `bookings_future_limit` is added by a later migration and is described in section 5.3.
 
+**Booking state.** The state is a set of times, not a status column:
+
+| State | `activated_at` | `cancelled_at`, `cancelled_by` | `completed_at` |
+|---|---|---|---|
+| active | set | empty | empty |
+| cancelled | set | set | empty |
+| completed | set | empty | set |
+
+A time answers both whether and when a change happened, so a status column beside it would repeat the information and could disagree with it. In the documents below, an *active* booking is one with `cancelled_at IS NULL AND completed_at IS NULL`. `activated_at` is stored apart from `created_at`, because the two moments can differ. Migration `0006` made this change, filled `activated_at` of earlier bookings from `created_at` and gave earlier completed bookings the end of the meeting as `completed_at`. The table above shows the schema after that migration.
+
 The migration runner also owns `schema_migrations (version VARCHAR(255) PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL)`.
 
 ### 3.2 Indexes
 
 | Index | Supports |
 |---|---|
-| `bookings_no_overlap` (GiST, created by the constraint) | Overlap protection; room availability when the query uses the same range expression and `status = 'active'` |
+| `bookings_no_overlap` (GiST, created by the constraint) | Overlap protection; room availability when the query uses the same range expression and the condition for an active booking |
 | `bookings (user_id, starts_at)` | Own bookings list; future booking count |
 | `bookings (starts_at)` | Admin list; today's schedule; statistics |
-| `bookings (ends_at) WHERE status = 'active'` | `bin/complete-bookings` |
+| `bookings (ends_at) WHERE cancelled_at IS NULL AND completed_at IS NULL` | `bin/complete-bookings` |
 
 Primary keys and unique constraints create their own indexes. Main queries are checked with `EXPLAIN (ANALYZE, BUFFERS)` on seed data. On very small tables PostgreSQL may correctly prefer a sequential scan.
 
@@ -323,6 +335,7 @@ POST /api/bookings
 
 201
 {"data": {"id": 17, "title": "Sprint planning", "status": "active",
+          "activated_at": "2026-11-20T09:15:00Z", "cancelled_at": null, "completed_at": null,
           "starts_at": "2026-12-01T10:00:00Z", "ends_at": "2026-12-01T11:00:00Z",
           "room": {"id": 1, "name": "Blue"}, "owner_id": 5,
           "attendees": ["bob@example.com", "carol@example.com"]}}
@@ -332,12 +345,12 @@ The owner is always the authenticated user. Title: 1 to 200 characters. `attende
 
 `GET /api/bookings` is paginated, ordered by `starts_at` descending, then ID. It includes all statuses and accepts an optional `status` filter. Users get their own bookings and admins get all bookings. The query first selects one page of booking IDs and then joins rooms and attendees. Applying `LIMIT` directly to the joined rows would count attendees instead of bookings.
 
-`DELETE /api/bookings/{id}` is a soft cancel: it sets `status`, `cancelled_at` and `cancelled_by`. A booking can be cancelled only while it is `active` and has not started. This applies to admins too. The operation is one conditional update, so two simultaneous cancellations cannot both succeed:
+`DELETE /api/bookings/{id}` is a soft cancel: it sets `cancelled_at` and `cancelled_by`. A booking can be cancelled only while it is `active` and has not started. This applies to admins too. The operation is one conditional update, so two simultaneous cancellations cannot both succeed:
 
 ```sql
 UPDATE bookings
-SET status = 'cancelled', cancelled_at = :cancelled_at, cancelled_by = :cancelled_by
-WHERE id = :id AND status = 'active' AND starts_at > :now;
+SET cancelled_at = :cancelled_at, cancelled_by = :cancelled_by
+WHERE id = :id AND cancelled_at IS NULL AND completed_at IS NULL AND starts_at > :now;
 ```
 
 The service first loads the booking and checks ownership. If the update then changes no row, the result is `409 booking_not_cancellable`.
@@ -366,7 +379,7 @@ FROM rooms r
 CROSS JOIN period p
 LEFT JOIN bookings b
        ON b.room_id = r.id
-      AND b.status IN ('active', 'completed')
+      AND b.cancelled_at IS NULL
       AND b.starts_at < p.period_end
       AND b.ends_at > p.period_start
 GROUP BY r.id, r.name
@@ -414,7 +427,8 @@ SET LOCAL lock_timeout = '5s';
 4. Check: slot starts after now, at most 90 days ahead; room is active;
    1 + attendees <= capacity
 5. SELECT COUNT(*) FROM bookings
-   WHERE user_id = :user_id AND status = 'active' AND starts_at > :now;
+   WHERE user_id = :user_id AND cancelled_at IS NULL AND completed_at IS NULL
+     AND starts_at > :now;
    If the count is 3 or more, fail with booking_limit_reached.
 6. INSERT INTO bookings ...;  -- the exclusion constraint checks overlap
 7. INSERT INTO booking_attendees ...;
@@ -431,7 +445,7 @@ Any failure rolls back the whole transaction.
 - **The room lock is not the overlap protection.** The exclusion constraint is, also for code that does not take the lock.
 - **Lock order:** user first, then room. A room update locks only the room. It runs in the same kind of transaction as a booking, so section 5.4 applies to it too.
 
-A "future active booking" is one with `status = 'active'` and `starts_at > now`. A meeting in progress does not count. The limit applies to admins too.
+A "future active booking" is an active one with `starts_at > now`. A meeting in progress does not count. The limit applies to admins too.
 
 **Rule for new code:** every operation that can increase a user's number of future active bookings must take the same user lock. Today only booking creation can do that.
 
@@ -540,7 +554,8 @@ A request without a valid session can create a session file. `GET /api/csrf-toke
 `bin/complete-bookings` is safe to run repeatedly:
 
 ```sql
-UPDATE bookings SET status = 'completed' WHERE status = 'active' AND ends_at <= :now;
+UPDATE bookings SET completed_at = :completed_at
+WHERE cancelled_at IS NULL AND completed_at IS NULL AND ends_at <= :now;
 ```
 
 Cron runs it every 5 minutes. A finished booking can therefore stay `active` for a short time. This does not affect the limit or new bookings, because both consider only future times.
@@ -583,3 +598,4 @@ CI runs PHP_CodeSniffer (PSR-12), PHPStan and PHPUnit with a PostgreSQL service.
 | 16 | When is `X-Forwarded-For` trusted? | Only from the addresses in `TRUSTED_PROXIES`; none by default |
 | 17 | Where are requests that create sessions limited? | In the web server |
 | 18 | Which years do dates accept? | 2000 to 2100 |
+| 19 | How is the state of a booking stored? | As the times `activated_at`, `cancelled_at` and `completed_at`; the API still returns `status` |

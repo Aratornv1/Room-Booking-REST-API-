@@ -22,17 +22,17 @@ final class CompleteBookingsTest extends DatabaseTestCase
         );
         $this->pdo->exec(
             "INSERT INTO bookings
-                 (room_id, user_id, title, starts_at, ends_at, status, cancelled_at, cancelled_by)
-             VALUES (1, 1, 'cancelled', '2030-01-01T07:00:00Z', '2030-01-01T08:00:00Z',
-                     'cancelled', now(), 1)",
+                 (room_id, user_id, title, starts_at, ends_at, cancelled_at, cancelled_by)
+             VALUES (1, 1, 'cancelled', '2030-01-01T07:00:00Z', '2030-01-01T08:00:00Z', now(), 1)",
         );
         $repository = new PdoBookingCompletion(new Connection(fn () => $this->pdo));
         $now = new DateTimeImmutable('2030-01-01T10:00:00Z');
 
         self::assertSame(2, $repository->completeFinished($now));
         self::assertSame(0, $repository->completeFinished($now));
-        self::assertSame(2, $this->rowCount("bookings WHERE status = 'completed'"));
-        self::assertSame(1, $this->rowCount("bookings WHERE status = 'active'"));
-        self::assertSame(1, $this->rowCount("bookings WHERE status = 'cancelled'"));
+        // The repeated call did not change the times.
+        self::assertSame(2, $this->rowCount("bookings WHERE completed_at = '2030-01-01T10:00:00Z'"));
+        self::assertSame(1, $this->rowCount('bookings WHERE ' . self::ACTIVE));
+        self::assertSame(1, $this->rowCount('bookings WHERE cancelled_at IS NOT NULL AND completed_at IS NULL'));
     }
 }

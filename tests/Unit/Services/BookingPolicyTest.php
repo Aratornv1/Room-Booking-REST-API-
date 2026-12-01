@@ -8,6 +8,7 @@ use DateTimeImmutable;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Roombook\Services\Booking\BookingPolicy;
+use Roombook\Domain\Booking\Booking;
 use Roombook\Domain\Booking\BookingStatus;
 use Roombook\Domain\Booking\Exception\BookingInPastException;
 use Roombook\Domain\Booking\Exception\BookingLimitReachedException;
@@ -90,6 +91,39 @@ final class BookingPolicyTest extends TestCase
         self::assertFalse($policy->canCancel(BookingStatus::Active, $slot, $slot->start));
         self::assertFalse($policy->canCancel(BookingStatus::Cancelled, $slot, self::before()));
         self::assertFalse($policy->canCancel(BookingStatus::Completed, $slot, self::before()));
+    }
+
+    #[DataProvider('statusTimes')]
+    public function testTheStatusFollowsFromTheTimes(
+        bool $isCancelled,
+        bool $isCompleted,
+        BookingStatus $expected,
+    ): void {
+        $time = self::before();
+        $booking = new Booking(
+            1,
+            1,
+            'Blue',
+            1,
+            'Planning',
+            self::slot(),
+            $time,
+            $isCancelled ? $time : null,
+            $isCompleted ? $time : null,
+            [],
+        );
+
+        self::assertSame($expected, $booking->status());
+    }
+
+    /**
+     * @return iterable<string, array{bool, bool, BookingStatus}>
+     */
+    public static function statusTimes(): iterable
+    {
+        yield 'no later times' => [false, false, BookingStatus::Active];
+        yield 'cancelled' => [true, false, BookingStatus::Cancelled];
+        yield 'completed' => [false, true, BookingStatus::Completed];
     }
 
     private static function room(bool $active = true): Room

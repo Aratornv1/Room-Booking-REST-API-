@@ -60,19 +60,23 @@ abstract class BookingApiTestCase extends ApiTestCase
     /**
      * Inserts a booking directly, also in the past, which the API does not allow.
      */
-    protected function insertBooking(int $userId, string $startsAt, string $endsAt, string $status = 'active'): void
-    {
+    protected function insertBooking(
+        int $userId,
+        string $startsAt,
+        string $endsAt,
+        bool $isCompleted = false,
+    ): void {
         $this->pdo
             ->prepare(
-                'INSERT INTO bookings (room_id, user_id, title, starts_at, ends_at, status)
-                 VALUES (1, :user_id, :title, :starts_at, :ends_at, :status)',
+                'INSERT INTO bookings (room_id, user_id, title, starts_at, ends_at, completed_at)
+                 VALUES (1, :user_id, :title, :starts_at, :ends_at, :completed_at)',
             )
             ->execute([
                 'user_id' => $userId,
                 'title' => 'Old meeting',
                 'starts_at' => $startsAt,
                 'ends_at' => $endsAt,
-                'status' => $status,
+                'completed_at' => $isCompleted ? $endsAt : null,
             ]);
     }
 }

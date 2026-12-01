@@ -17,9 +17,9 @@ SELECT 'Room ' || n, 2 + n % 20 FROM generate_series(1, 50) n;
 ALTER TABLE bookings DISABLE TRIGGER bookings_future_limit;
 
 -- For every room, 8 one-hour bookings a day for 250 days, mostly in the past.
-INSERT INTO bookings (room_id, user_id, title, starts_at, ends_at, status)
+INSERT INTO bookings (room_id, user_id, title, starts_at, ends_at, completed_at)
 SELECT r, 1 + (r * 7919 + d * 31 + h) % 2000, 'Meeting', s, s + INTERVAL '1 hour',
-       CASE WHEN s + INTERVAL '1 hour' <= now() THEN 'completed' ELSE 'active' END
+       CASE WHEN s + INTERVAL '1 hour' <= now() THEN s + INTERVAL '1 hour' END
 FROM generate_series(1, 50) r
 CROSS JOIN generate_series(-230, 19) d
 CROSS JOIN generate_series(8, 15) h
@@ -36,7 +36,7 @@ ANALYZE users, rooms, bookings, booking_attendees;
 EXPLAIN (ANALYZE, BUFFERS)
 SELECT starts_at, ends_at FROM bookings
 -- The application's parameter has the type of the column, bigint.
-WHERE room_id = 7::bigint AND status = 'active'
+WHERE room_id = 7::bigint AND cancelled_at IS NULL AND completed_at IS NULL
   AND tstzrange(starts_at, ends_at, '[)')
       && tstzrange(date_trunc('day', now(), 'UTC') + INTERVAL '1 day',
                    date_trunc('day', now(), 'UTC') + INTERVAL '2 days', '[)')
@@ -44,7 +44,8 @@ ORDER BY starts_at;
 
 \echo '## Future booking count of a user'
 EXPLAIN (ANALYZE, BUFFERS)
-SELECT COUNT(*) FROM bookings WHERE user_id = 42 AND status = 'active' AND starts_at > now();
+SELECT COUNT(*) FROM bookings
+WHERE user_id = 42 AND cancelled_at IS NULL AND completed_at IS NULL AND starts_at > now();
 
 \echo '## One page of the bookings of a user, with rooms and attendees'
 EXPLAIN (ANALYZE, BUFFERS)
@@ -80,7 +81,7 @@ SELECT r.id, r.name, COUNT(b.id),
 FROM rooms r
 CROSS JOIN period p
 LEFT JOIN bookings b
-       ON b.room_id = r.id AND b.status IN ('active', 'completed')
+       ON b.room_id = r.id AND b.cancelled_at IS NULL
       AND b.starts_at > p.period_start - INTERVAL '4 hours'
       AND b.starts_at < p.period_end AND b.ends_at > p.period_start
 GROUP BY r.id, r.name
@@ -91,7 +92,7 @@ EXPLAIN (ANALYZE, BUFFERS)
 SELECT r.id, r.name, b.starts_at, b.ends_at, b.title, b.user_id, u.name
 FROM rooms r
 LEFT JOIN bookings b
-       ON b.room_id = r.id AND b.status <> 'cancelled'
+       ON b.room_id = r.id AND b.cancelled_at IS NULL
       AND b.starts_at > date_trunc('day', now(), 'UTC') - INTERVAL '4 hours'
       AND b.starts_at < date_trunc('day', now(), 'UTC') + INTERVAL '1 day'
       AND b.ends_at > date_trunc('day', now(), 'UTC')
@@ -102,5 +103,6 @@ ORDER BY r.name, r.id, b.starts_at;
 \echo '## Completion of finished bookings (rolled back)'
 BEGIN;
 EXPLAIN (ANALYZE, BUFFERS)
-UPDATE bookings SET status = 'completed' WHERE status = 'active' AND ends_at <= now();
+UPDATE bookings SET completed_at = now()
+WHERE cancelled_at IS NULL AND completed_at IS NULL AND ends_at <= now();
 ROLLBACK;

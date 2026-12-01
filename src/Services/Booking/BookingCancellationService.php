@@ -31,7 +31,7 @@ final readonly class BookingCancellationService
 
         // The repository repeats the check atomically, for two cancellations at the same time.
         if (
-            !$this->policy->canCancel($booking->status, $booking->slot, $now)
+            !$this->policy->canCancel($booking->status(), $booking->slot, $now)
             || !$this->bookings->cancel($booking->id, $user->id, $now)
         ) {
             throw new BookingNotCancellableException('The booking cannot be cancelled.');

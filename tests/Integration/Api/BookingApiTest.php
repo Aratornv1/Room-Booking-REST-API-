@@ -25,17 +25,25 @@ final class BookingApiTest extends BookingApiTestCase
 
         self::assertSame(201, $response->status, $response->body . $this->serverLog());
         self::assertSame('/api/bookings/1', $response->header('Location'));
+        $data = $response->json()['data'];
+        self::assertIsArray($data);
+        // The database sets this time, so only its format is checked.
+        self::assertIsString($data['activated_at']);
+        self::assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/D', $data['activated_at']);
+        unset($data['activated_at']);
         self::assertSame([
             'id' => 1,
             'title' => 'Planning',
             'status' => 'active',
+            'cancelled_at' => null,
+            'completed_at' => null,
             // The request used the offset +02:00.
             'starts_at' => self::day() . 'T10:00:00Z',
             'ends_at' => self::day() . 'T11:00:00Z',
             'room' => ['id' => 1, 'name' => 'Blue'],
             'owner_id' => 1,
             'attendees' => ['bob@example.com', 'carol@example.com'],
-        ], $response->json()['data']);
+        ], $data);
     }
 
     public function testAdjacentBookingsAreAllowedAndOverlapsAreNot(): void
@@ -83,7 +91,7 @@ final class BookingApiTest extends BookingApiTestCase
     {
         $user = $this->loggedInAs(Role::User);
         // Neither a finished booking nor a meeting in progress counts.
-        $this->insertBooking(1, '2000-01-01T10:00:00Z', '2000-01-01T11:00:00Z', 'completed');
+        $this->insertBooking(1, '2000-01-01T10:00:00Z', '2000-01-01T11:00:00Z', isCompleted: true);
         $this->pdo->exec(
             "INSERT INTO bookings (room_id, user_id, title, starts_at, ends_at)
              VALUES (1, 1, 'Now', date_trunc('minute', now()) - interval '10 minutes',
@@ -127,6 +135,7 @@ final class BookingApiTest extends BookingApiTestCase
 
         self::assertSame(201, $again->status, $again->body);
         self::assertSame('cancelled', $cancelled->string('data', 'status'));
+        self::assertMatchesRegularExpression('/Z$/D', $cancelled->string('data', 'cancelled_at'));
         self::assertSame(1, $this->rowCount('bookings WHERE cancelled_by = 1 AND cancelled_at IS NOT NULL'));
     }
 
@@ -157,7 +166,7 @@ final class BookingApiTest extends BookingApiTestCase
         self::assertSame([404, 404], [$read->status, $cancel->status]);
         self::assertSame($missing->body, $read->body);
         self::assertSame([], $other->request('GET', '/api/bookings')->json()['data']);
-        self::assertSame(1, $this->rowCount("bookings WHERE status = 'active'"));
+        self::assertSame(1, $this->rowCount('bookings WHERE ' . self::ACTIVE));
     }
 
     public function testAnAttendeeHasNoAccessToTheBooking(): void
@@ -193,7 +202,7 @@ final class BookingApiTest extends BookingApiTestCase
         $cancel = $user->request('DELETE', '/api/bookings/1');
 
         self::assertSame([403, 403], [$create->status, $cancel->status]);
-        self::assertSame(1, $this->rowCount("bookings WHERE status = 'active'"));
+        self::assertSame(1, $this->rowCount('bookings WHERE ' . self::ACTIVE));
     }
 
     /**
@@ -296,6 +305,10 @@ final class BookingApiTest extends BookingApiTestCase
 
         $page = $user->request('GET', '/api/bookings?per_page=2')->json();
         $cancelled = $user->request('GET', '/api/bookings?status=cancelled')->json();
+        $active = $user->request('GET', '/api/bookings?status=active')->json();
+        $completed = $user->request('GET', '/api/bookings?status=completed')->json();
+        self::assertSame(['page' => 1, 'per_page' => 20, 'total' => 2], $active['meta']);
+        self::assertSame(['page' => 1, 'per_page' => 20, 'total' => 0], $completed['meta']);
         $data = $page['data'];
         self::assertIsArray($data);
 

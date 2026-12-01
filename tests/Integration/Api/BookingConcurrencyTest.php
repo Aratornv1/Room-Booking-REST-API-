@@ -115,7 +115,7 @@ final class BookingConcurrencyTest extends BookingApiTestCase
 
         [$booking, $update] = $responses;
         self::assertSame([201, 200], [$booking->status, $update->status], $this->serverLog());
-        self::assertSame(1, $this->rowCount("bookings WHERE status = 'active'"));
+        self::assertSame(1, $this->rowCount('bookings WHERE ' . self::ACTIVE));
         self::assertSame(1, $this->rowCount('rooms WHERE NOT is_active'));
     }
 
@@ -136,7 +136,7 @@ final class BookingConcurrencyTest extends BookingApiTestCase
         self::assertSame('booking_not_cancellable', self::conflict($responses));
         // The data must name the user whose request succeeded.
         $winner = $responses[0]->status === 204 ? 1 : 2;
-        self::assertSame(1, $this->rowCount("bookings WHERE status = 'cancelled' AND cancelled_by = $winner"));
+        self::assertSame(1, $this->rowCount("bookings WHERE cancelled_at IS NOT NULL AND cancelled_by = $winner"));
     }
 
     public function testALockTimeoutOfARoomUpdateGivesServiceUnavailable(): void

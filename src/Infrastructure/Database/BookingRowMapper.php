@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Roombook\Infrastructure\Database;
 
 use DateTimeImmutable;
+use DateTimeZone;
 use Roombook\Domain\Booking\Booking;
-use Roombook\Domain\Booking\BookingStatus;
 use Roombook\Domain\Booking\TimeSlot;
 use RuntimeException;
 
@@ -47,7 +47,7 @@ final class BookingRowMapper
                 || !is_string($row['title'])
                 || !is_string($row['starts_at'])
                 || !is_string($row['ends_at'])
-                || !is_string($row['status'])
+                || !is_string($row['activated_at'])
             ) {
                 throw new RuntimeException('Unexpected booking row.');
             }
@@ -59,11 +59,27 @@ final class BookingRowMapper
                 $row['user_id'],
                 $row['title'],
                 new TimeSlot(new DateTimeImmutable($row['starts_at']), new DateTimeImmutable($row['ends_at'])),
-                BookingStatus::from($row['status']),
+                self::toUtc($row['activated_at']),
+                self::toOptionalUtc($row['cancelled_at']),
+                self::toOptionalUtc($row['completed_at']),
                 $attendeesById[$id],
             );
         }
 
         return $bookings;
+    }
+
+    private static function toUtc(string $time): DateTimeImmutable
+    {
+        return (new DateTimeImmutable($time))->setTimezone(new DateTimeZone('UTC'));
+    }
+
+    private static function toOptionalUtc(mixed $time): ?DateTimeImmutable
+    {
+        return match (true) {
+            $time === null => null,
+            is_string($time) => self::toUtc($time),
+            default => throw new RuntimeException('Unexpected booking row.'),
+        };
     }
 }

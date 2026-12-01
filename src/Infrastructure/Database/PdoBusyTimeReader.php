@@ -20,7 +20,7 @@ final readonly class PdoBusyTimeReader implements BusyTimeReaderInterface
         // The range expression matches the index of the exclusion constraint.
         $statement = $this->connection->pdo()->prepare(
             "SELECT starts_at, ends_at FROM bookings
-             WHERE room_id = :room_id AND status = 'active'
+             WHERE room_id = :room_id AND cancelled_at IS NULL AND completed_at IS NULL
                AND tstzrange(starts_at, ends_at, '[)') && tstzrange(:period_start, :period_end, '[)')
              ORDER BY starts_at",
         );

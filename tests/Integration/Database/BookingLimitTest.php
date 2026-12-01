@@ -62,8 +62,8 @@ final class BookingLimitTest extends DatabaseTestCase
         $this->insertBookings(4);
         $this->insertBooking(2, 5);
 
-        self::assertSame(3, $this->rowCount("bookings WHERE user_id = 1 AND status = 'active'
-            AND starts_at > now()"));
+        self::assertSame(3, $this->rowCount('bookings WHERE user_id = 1 AND ' . self::ACTIVE
+            . ' AND starts_at > now()'));
         self::assertSame(6, $this->rowCount('bookings'));
     }
 
@@ -77,8 +77,7 @@ final class BookingLimitTest extends DatabaseTestCase
         $this->expectExceptionMessage('bookings_future_limit');
 
         $this->pdo->exec(
-            "UPDATE bookings SET status = 'active', cancelled_at = NULL, cancelled_by = NULL
-             WHERE status = 'cancelled'",
+            'UPDATE bookings SET cancelled_at = NULL, cancelled_by = NULL WHERE cancelled_at IS NOT NULL',
         );
     }
 
@@ -144,8 +143,7 @@ final class BookingLimitTest extends DatabaseTestCase
     {
         $this->pdo
             ->prepare(
-                "UPDATE bookings SET status = 'cancelled', cancelled_at = now(), cancelled_by = 1
-                 WHERE starts_at = :starts_at",
+                'UPDATE bookings SET cancelled_at = now(), cancelled_by = 1 WHERE starts_at = :starts_at',
             )
             ->execute(['starts_at' => sprintf('2098-01-%02dT10:00:00Z', $day)]);
     }

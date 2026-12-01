@@ -16,9 +16,13 @@ final readonly class PdoBookingCompletion implements BookingCompletionInterface
     public function completeFinished(DateTimeImmutable $now): int
     {
         $statement = $this->connection->pdo()->prepare(
-            "UPDATE bookings SET status = 'completed' WHERE status = 'active' AND ends_at <= :now",
+            'UPDATE bookings SET completed_at = :completed_at
+             WHERE cancelled_at IS NULL AND completed_at IS NULL AND ends_at <= :now',
         );
-        $statement->execute(['now' => PostgresTime::format($now)]);
+        $statement->execute([
+            'completed_at' => PostgresTime::format($now),
+            'now' => PostgresTime::format($now),
+        ]);
 
         return $statement->rowCount();
     }

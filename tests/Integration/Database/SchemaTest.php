@@ -67,7 +67,7 @@ final class SchemaTest extends DatabaseTestCase
     {
         $this->createUserAndRoom();
         $this->insertBooking('10:00', '11:00');
-        $this->pdo->exec("UPDATE bookings SET status = 'cancelled', cancelled_at = now(), cancelled_by = 1");
+        $this->pdo->exec('UPDATE bookings SET cancelled_at = now(), cancelled_by = 1');
         $this->insertBooking('10:00', '11:00');
 
         self::assertSame(2, $this->rowCount('bookings'));
@@ -110,7 +110,18 @@ final class SchemaTest extends DatabaseTestCase
         $this->expectException(PDOException::class);
         $this->expectExceptionMessage('bookings_cancellation');
 
-        $this->pdo->exec("UPDATE bookings SET status = 'cancelled'");
+        $this->pdo->exec('UPDATE bookings SET cancelled_at = now()');
+    }
+
+    public function testABookingCannotBeBothCancelledAndCompleted(): void
+    {
+        $this->createUserAndRoom();
+        $this->insertBooking('10:00', '11:00');
+
+        $this->expectException(PDOException::class);
+        $this->expectExceptionMessage('bookings_one_final_state');
+
+        $this->pdo->exec('UPDATE bookings SET cancelled_at = now(), cancelled_by = 1, completed_at = now()');
     }
 
     private function createUserAndRoom(): void

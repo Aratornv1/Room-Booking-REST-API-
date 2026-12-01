@@ -27,16 +27,15 @@ sample (room_name, email, title, start_offset, duration, is_cancelled) AS (
         ('Green', 'alice@example.com', 'Interview',       INTERVAL '2 days 14 hours', INTERVAL '45 minutes', FALSE),
         ('Red',   'bob@example.com',   'Workshop',        INTERVAL '3 days 9 hours',  INTERVAL '4 hours',    TRUE)
 )
-INSERT INTO bookings (room_id, user_id, title, starts_at, ends_at, status, cancelled_at, cancelled_by)
+INSERT INTO bookings (room_id, user_id, title, starts_at, ends_at, completed_at, cancelled_at, cancelled_by)
 SELECT r.id,
        u.id,
        s.title,
        t.midnight + s.start_offset,
        t.midnight + s.start_offset + s.duration,
        CASE
-           WHEN s.is_cancelled THEN 'cancelled'
-           WHEN t.midnight + s.start_offset + s.duration <= now() THEN 'completed'
-           ELSE 'active'
+           WHEN NOT s.is_cancelled AND t.midnight + s.start_offset + s.duration <= now()
+           THEN t.midnight + s.start_offset + s.duration
        END,
        CASE WHEN s.is_cancelled THEN now() END,
        CASE WHEN s.is_cancelled THEN u.id END

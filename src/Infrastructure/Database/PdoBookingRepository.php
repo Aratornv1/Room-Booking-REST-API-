@@ -21,7 +21,7 @@ final readonly class PdoBookingRepository implements BookingRepositoryInterface
     private const string CHECK_VIOLATION = '23514';
 
     private const string COLUMNS = 'b.id, b.room_id, r.name AS room_name, b.user_id, b.title,
-        b.starts_at, b.ends_at, b.status, a.email AS attendee';
+        b.starts_at, b.ends_at, b.activated_at, b.cancelled_at, b.completed_at, a.email AS attendee';
 
     private const string JOINS = 'JOIN rooms r ON r.id = b.room_id
         LEFT JOIN booking_attendees a ON a.booking_id = b.id';
@@ -36,7 +36,8 @@ final readonly class PdoBookingRepository implements BookingRepositoryInterface
     {
         $statement = $this->connection->pdo()->prepare(
             "SELECT COUNT(*) FROM bookings
-             WHERE user_id = :user_id AND status = 'active' AND starts_at > :now",
+             WHERE user_id = :user_id AND cancelled_at IS NULL AND completed_at IS NULL
+               AND starts_at > :now",
         );
         $statement->execute(['user_id' => $userId, 'now' => PostgresTime::format($now)]);
         $count = $statement->fetchColumn();
@@ -142,8 +143,8 @@ final readonly class PdoBookingRepository implements BookingRepositoryInterface
     {
         $statement = $this->connection->pdo()->prepare(
             "UPDATE bookings
-             SET status = 'cancelled', cancelled_at = :cancelled_at, cancelled_by = :cancelled_by
-             WHERE id = :id AND status = 'active' AND starts_at > :now",
+             SET cancelled_at = :cancelled_at, cancelled_by = :cancelled_by
+             WHERE id = :id AND cancelled_at IS NULL AND completed_at IS NULL AND starts_at > :now",
         );
         $statement->execute([
             'cancelled_at' => PostgresTime::format($now),
@@ -171,10 +172,18 @@ final readonly class PdoBookingRepository implements BookingRepositoryInterface
         }
 
         if ($status !== null) {
-            $conditions[] = 'status = :status';
-            $parameters['status'] = $status->value;
+            $conditions[] = self::statusCondition($status);
         }
 
         return [$conditions === [] ? '' : 'WHERE ' . implode(' AND ', $conditions), $parameters];
+    }
+
+    private static function statusCondition(BookingStatus $status): string
+    {
+        return match ($status) {
+            BookingStatus::Active => 'cancelled_at IS NULL AND completed_at IS NULL',
+            BookingStatus::Cancelled => 'cancelled_at IS NOT NULL',
+            BookingStatus::Completed => 'completed_at IS NOT NULL',
+        };
     }
 }

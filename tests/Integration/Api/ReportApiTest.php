@@ -98,7 +98,7 @@ final class ReportApiTest extends BookingApiTestCase
         $admin = $this->loggedInAs(Role::Admin);
         $this->createRoom('Empty');
         // Half of this booking is inside the period.
-        $this->insertBooking(1, '2029-12-31T23:00:00Z', '2030-01-01T01:00:00Z', 'completed');
+        $this->insertBooking(1, '2029-12-31T23:00:00Z', '2030-01-01T01:00:00Z', isCompleted: true);
         $this->insertBooking(1, '2030-01-01T10:00:00Z', '2030-01-01T10:30:00Z');
         // These end or start exactly at an edge of the period, so they are outside it.
         $this->insertBooking(1, '2029-12-31T20:00:00Z', '2029-12-31T21:00:00Z');
@@ -106,9 +106,8 @@ final class ReportApiTest extends BookingApiTestCase
         // One user can have only 3 future active bookings, so this one is cancelled in the insert.
         $this->pdo->exec(
             "INSERT INTO bookings
-                 (room_id, user_id, title, starts_at, ends_at, status, cancelled_at, cancelled_by)
-             VALUES (1, 1, 'Cancelled', '2030-01-01T12:00:00Z', '2030-01-01T13:00:00Z',
-                     'cancelled', now(), 1)",
+                 (room_id, user_id, title, starts_at, ends_at, cancelled_at, cancelled_by)
+             VALUES (1, 1, 'Cancelled', '2030-01-01T12:00:00Z', '2030-01-01T13:00:00Z', now(), 1)",
         );
 
         $response = $admin->request(
@@ -127,7 +126,7 @@ final class ReportApiTest extends BookingApiTestCase
     {
         $admin = $this->loggedInAs(Role::Admin);
         // Starts 3 hours 59 minutes before the period and lasts 4 hours.
-        $this->insertBooking(1, '2029-12-31T20:01:00Z', '2030-01-01T00:01:00Z', 'completed');
+        $this->insertBooking(1, '2029-12-31T20:01:00Z', '2030-01-01T00:01:00Z', isCompleted: true);
 
         $response = $admin->request('GET', '/api/stats/rooms?from=2030-01-01T00:00:00Z&to=2030-01-02T00:00:00Z');
 

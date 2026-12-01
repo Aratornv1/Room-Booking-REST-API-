@@ -33,7 +33,7 @@ final readonly class PdoStatisticsReader implements StatisticsReaderInterface
              CROSS JOIN period p
              LEFT JOIN bookings b
                     ON b.room_id = r.id
-                   AND b.status IN ('active', 'completed')
+                   AND b.cancelled_at IS NULL
                    AND b.starts_at > p.earliest_start
                    AND b.starts_at < p.period_end
                    AND b.ends_at > p.period_start

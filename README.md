@@ -83,12 +83,16 @@ To change the schema, add a new file `database/migrations/NNNN_description.sql`.
 |---|---|
 | `users` | Accounts with a unique lowercase email, a password hash and a role |
 | `rooms` | Unique name, capacity from 1 to 500, active flag |
-| `bookings` | Room, owner, title, time in UTC, status and cancellation data |
+| `bookings` | Room, owner, title, time in UTC, the times of activation, cancellation and completion, and who cancelled |
 | `booking_attendees` | Email addresses invited to a booking; the owner counts as an attendee but is not stored here |
 | `login_throttles` | Counters for login rate limiting |
 | `schema_migrations` | Applied migration versions |
 
-An exclusion constraint rejects overlapping active bookings of one room. A trigger rejects a fourth future active booking of one user. Check constraints limit the duration to 15 minutes to 4 hours and keep cancellation data consistent with the status.
+An exclusion constraint rejects overlapping active bookings of one room. A trigger rejects a fourth future active booking of one user. Check constraints limit the duration to 15 minutes to 4 hours, keep the two cancellation fields together and stop a booking from being both cancelled and completed.
+
+There is no status column. A booking is cancelled if `cancelled_at` is set, completed if `completed_at` is set, and active if both are empty. `activated_at` is the time when it became active.
+
+Migration `0006` removes the `status` column, so the old code does not work with the new schema, and the new code does not work with the old one. Stop the application while you update it and run `bin/migrate`, and back up the database first. Earlier completed bookings get the end of the meeting as `completed_at`, because the real time is not known.
 
 ## Running the Application
 
@@ -192,19 +196,19 @@ Names are unique and have 1 to 100 characters. The capacity is from 1 to 500. Ro
 Response `201` with a `Location` header:
 
 ```json
-{"data":{"id":1,"title":"Sprint planning","status":"active","starts_at":"2030-12-01T10:00:00Z","ends_at":"2030-12-01T11:00:00Z","room":{"id":1,"name":"Blue"},"owner_id":2,"attendees":["bob@example.com"]}}
+{"data":{"id":1,"title":"Sprint planning","status":"active","activated_at":"2030-11-20T09:15:00Z","cancelled_at":null,"completed_at":null,"starts_at":"2030-12-01T10:00:00Z","ends_at":"2030-12-01T11:00:00Z","room":{"id":1,"name":"Blue"},"owner_id":2,"attendees":["bob@example.com"]}}
 ```
 
 `GET /api/bookings?status=active&page=1&per_page=20` returns `200`, newest start first. All parameters are optional. Users get their own bookings, admins get all.
 
 ```json
-{"data":[{"id":1,"title":"Sprint planning","status":"active","starts_at":"2030-12-01T10:00:00Z","ends_at":"2030-12-01T11:00:00Z","room":{"id":1,"name":"Blue"},"owner_id":2,"attendees":["bob@example.com"]}],"meta":{"page":1,"per_page":20,"total":1}}
+{"data":[{"id":1,"title":"Sprint planning","status":"active","activated_at":"2030-11-20T09:15:00Z","cancelled_at":null,"completed_at":null,"starts_at":"2030-12-01T10:00:00Z","ends_at":"2030-12-01T11:00:00Z","room":{"id":1,"name":"Blue"},"owner_id":2,"attendees":["bob@example.com"]}],"meta":{"page":1,"per_page":20,"total":1}}
 ```
 
 `GET /api/bookings/1` returns `200` with one booking:
 
 ```json
-{"data":{"id":1,"title":"Sprint planning","status":"active","starts_at":"2030-12-01T10:00:00Z","ends_at":"2030-12-01T11:00:00Z","room":{"id":1,"name":"Blue"},"owner_id":2,"attendees":["bob@example.com"]}}
+{"data":{"id":1,"title":"Sprint planning","status":"active","activated_at":"2030-11-20T09:15:00Z","cancelled_at":null,"completed_at":null,"starts_at":"2030-12-01T10:00:00Z","ends_at":"2030-12-01T11:00:00Z","room":{"id":1,"name":"Blue"},"owner_id":2,"attendees":["bob@example.com"]}}
 ```
 
 Another user's booking gives `404`, the same as a missing one:
@@ -214,6 +218,8 @@ Another user's booking gives `404`, the same as a missing one:
 ```
 
 `DELETE /api/bookings/1` with the `X-CSRF-Token` header cancels a booking and returns `204` without a body. The booking stays in the history.
+
+`status` is `active`, `cancelled` or `completed`. It follows from the times: `activated_at` is always set, and at most one of `cancelled_at` and `completed_at` is set.
 
 Rules:
 
@@ -315,7 +321,7 @@ A request without a valid session can create a session file: `GET /api/csrf-toke
 
 ## Scheduled Tasks
 
-`bin/complete-bookings` marks active bookings that have ended as `completed`. It is safe to run repeatedly:
+`bin/complete-bookings` sets `completed_at` of active bookings that have ended. It is safe to run repeatedly:
 
 ```bash
 bin/complete-bookings

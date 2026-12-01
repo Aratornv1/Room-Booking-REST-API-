@@ -16,6 +16,9 @@ abstract class DatabaseTestCase extends TestCase
 {
     protected const string ROOT = __DIR__ . '/../..';
 
+    /** The SQL condition for an active booking. */
+    protected const string ACTIVE = 'cancelled_at IS NULL AND completed_at IS NULL';
+
     protected PDO $pdo;
 
     protected function setUp(): void

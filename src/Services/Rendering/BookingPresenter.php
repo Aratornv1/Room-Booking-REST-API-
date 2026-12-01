@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Roombook\Services\Rendering;
 
+use DateTimeImmutable;
 use Roombook\Domain\Booking\Booking;
 
 final class BookingPresenter
@@ -16,12 +17,20 @@ final class BookingPresenter
         return [
             'id' => $booking->id,
             'title' => $booking->title,
-            'status' => $booking->status->value,
+            'status' => $booking->status()->value,
+            'activated_at' => UtcTimeFormatter::format($booking->activatedAt),
+            'cancelled_at' => self::formatOptional($booking->cancelledAt),
+            'completed_at' => self::formatOptional($booking->completedAt),
             'starts_at' => UtcTimeFormatter::format($booking->slot->start),
             'ends_at' => UtcTimeFormatter::format($booking->slot->end),
             'room' => ['id' => $booking->roomId, 'name' => $booking->roomName],
             'owner_id' => $booking->ownerId,
             'attendees' => $booking->attendees,
         ];
+    }
+
+    private static function formatOptional(?DateTimeImmutable $time): ?string
+    {
+        return $time === null ? null : UtcTimeFormatter::format($time);
     }
 }

@@ -25,7 +25,7 @@ final readonly class PdoScheduleReader implements ScheduleReaderInterface
              FROM rooms r
              LEFT JOIN bookings b
                     ON b.room_id = r.id
-                   AND b.status <> 'cancelled'
+                   AND b.cancelled_at IS NULL
                    AND b.starts_at > :earliest_start
                    AND b.starts_at < :period_end
                    AND b.ends_at > :period_start
