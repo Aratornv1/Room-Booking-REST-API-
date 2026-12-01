@@ -18,7 +18,8 @@ final class ApiRoutes
         $auth = $controllers->auth;
         $rooms = $controllers->rooms;
         $createBooking = $controllers->createBooking;
-        $bookingQueries = $controllers->bookingQueries;
+        $listBookings = $controllers->listBookings;
+        $showBooking = $controllers->showBooking;
         $cancelBooking = $controllers->cancelBooking;
 
         $router = new Router();
@@ -31,9 +32,9 @@ final class ApiRoutes
         $router->add('POST', '/api/rooms', $rooms->create(...), [$authenticate, $csrf, $admin]);
         $router->add('PATCH', '/api/rooms/{id}', $rooms->update(...), [$authenticate, $csrf, $admin]);
 
-        $router->add('GET', '/api/bookings', $bookingQueries->list(...), [$authenticate]);
+        $router->add('GET', '/api/bookings', $listBookings->list(...), [$authenticate]);
         $router->add('POST', '/api/bookings', $createBooking->create(...), [$authenticate, $csrf]);
-        $router->add('GET', '/api/bookings/{id}', $bookingQueries->show(...), [$authenticate]);
+        $router->add('GET', '/api/bookings/{id}', $showBooking->show(...), [$authenticate]);
         $router->add('DELETE', '/api/bookings/{id}', $cancelBooking->cancel(...), [$authenticate, $csrf]);
 
         $availability = $controllers->availability->show(...);

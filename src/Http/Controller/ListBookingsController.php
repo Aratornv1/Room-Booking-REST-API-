@@ -12,7 +12,7 @@ use Roombook\Services\Rendering\BookingPresenter;
 use Roombook\Services\Rendering\PageMetaPresenter;
 use Roombook\Services\Validation\BookingQueryValidator;
 
-final readonly class BookingQueryController
+final readonly class ListBookingsController
 {
     public function __construct(
         private BookingReadService $bookingReader,
@@ -31,13 +31,5 @@ final readonly class BookingQueryController
             'data' => array_map($this->bookingPresenter->present(...), $page->bookings),
             'meta' => $this->pageMetaPresenter->present($query->page, $query->perPage, $page->total),
         ]);
-    }
-
-    public function show(Request $request): Response
-    {
-        $user = AuthenticatedUser::fromRequest($request);
-        $booking = $this->bookingReader->getBooking($user, (int) $request->routeParameter('id'));
-
-        return Response::json(['data' => $this->bookingPresenter->present($booking)]);
     }
 }
