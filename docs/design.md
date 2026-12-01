@@ -20,7 +20,7 @@ src/Infrastructure/  PDO repositories and readers, migrations runner, sessions, 
 src/Http/            Request, Response, Router, middleware, controllers, error handling
 src/Factory/         Builds the application and the controllers; connects the layers
 database/            migrations/, seeds/
-bin/                 migrate, complete-bookings
+bin/                 migrate, create-admin, complete-bookings, prune-login-throttles
 tests/               Unit/, Integration/
 ```
 
@@ -47,7 +47,7 @@ A controller only connects these parts: it validates the input, calls a service 
 | `BookingStatus` | enum | `active`, `cancelled`, `completed` |
 | `TimeSlot` | readonly value object | A valid booking interval |
 | `TimeRange` | readonly value object | Any interval with `end > start`; used for free slots, the schedule day and the statistics period |
-| `BookingPolicy` | service in `Services/Booking/` | Rules that need context: start in the future, capacity, booking limit |
+| `BookingPolicy` | service in `Services/Booking/` | Rules that need context: start in the future and at most 90 days ahead, capacity, booking limit |
 
 `TimeSlot` rejects construction unless all of these hold:
 
@@ -57,7 +57,7 @@ A controller only connects these parts: it validates the input, calls a service 
 
 It stores both values in UTC and treats the interval as half-open, `[start, end)`.
 
-"Must start in the future" is **not** a `TimeSlot` invariant. It depends on the current time, and past bookings must still load from the database. `BookingPolicy` checks it with an injected clock.
+"Must start in the future" is **not** a `TimeSlot` invariant. It depends on the current time, and past bookings must still load from the database. `BookingPolicy` checks it with an injected clock. It also checks the booking horizon: the start is at most 90 days (`MAX_DAYS_AHEAD`) after now. Only the start is limited. Without a horizon, a user could hold rooms for any time in the future. The database does not check the horizon.
 
 `TimeRange` is separate because a free interval may be longer than 4 hours.
 
@@ -170,7 +170,7 @@ Files are named `database/migrations/NNNN_description.sql`. `bin/migrate` takes 
 - Successful responses put the result in `data`. Lists also have `meta`: `{"page": 1, "per_page": 20, "total": 42}`.
 - Pagination uses `page` (default 1) and `per_page` (default 20, maximum 100).
 - Unknown body fields are rejected with `422`. This includes protected fields such as `role`, `user_id` and `status`. Each endpoint also maps only its allowed fields into a DTO.
-- Date-times use RFC 3339 with `Z` or an explicit offset, with zero seconds and no fraction: `2026-12-01T10:00:00+02:00`. Responses use UTC with `Z`. Impossible dates such as 30 February are rejected, not rolled over. In query strings, `+` must be sent as `%2B`.
+- Date-times use RFC 3339 with `Z` or an explicit offset, with zero seconds and no fraction: `2026-12-01T10:00:00+02:00`. Responses use UTC with `Z`. Impossible dates such as 30 February are rejected, not rolled over. Years must be from 2000 to 2100, also in `date`. Without a limit, a value such as `9999-12-31T23:00:00-05:00` becomes the year 10000 in UTC, which PHP cannot read back, and a value before the year 1 in UTC is rejected by PostgreSQL. In query strings, `+` must be sent as `%2B`.
 
 Errors always have this format:
 
@@ -185,7 +185,7 @@ Errors always have this format:
 The API uses the synchronizer token pattern.
 
 1. A client calls `GET /api/csrf-token`. This starts a session, also for a guest, and returns `{"data": {"csrf_token": "..."}}`.
-2. The client sends the token in the `X-CSRF-Token` header with every `POST`, `PATCH` and `DELETE` request, **including register and login**. This prevents login CSRF.
+2. The client sends the token in the `X-CSRF-Token` header with every `POST`, `PATCH` and `DELETE` request, **including login**. This prevents login CSRF.
 3. A successful login regenerates the session ID, creates a new token and returns it in the response. The old token stops working.
 4. Logout destroys the session. A client that needs to continue calls `GET /api/csrf-token` again.
 
@@ -240,7 +240,7 @@ Any endpoint can also return `500`. The common routing, body and CSRF errors fro
 | Method and path | Access | Success | Specific errors |
 |---|---|---|---|
 | `GET /api/csrf-token` | anyone | 200 | none |
-| `POST /api/register` | guest | 201 | 409 `email_taken`, 422 |
+| `POST /api/register` | admin | 201 | 401, 403, 409 `email_taken`, 422 |
 | `POST /api/login` | guest | 200 | 401 `invalid_credentials`, 422, 429 |
 | `POST /api/logout` | authenticated | 204 | 401 |
 | `GET /api/rooms` | authenticated | 200 | 401, 422 |
@@ -268,7 +268,9 @@ POST /api/register
 {"data": {"id": 5, "name": "Alice", "email": "alice@example.com", "role": "user"}}
 ```
 
-Name: 1 to 100 characters after trimming. Email: valid, at most 254 characters, stored in lowercase. Password: at least 10 characters and at most 72 bytes, because bcrypt ignores bytes after the 72nd. Registration does not log the user in.
+Name: 1 to 100 characters after trimming. Email: valid, at most 254 characters, stored in lowercase. Password: at least 10 characters and at most 72 bytes, because bcrypt ignores bytes after the 72nd.
+
+Only an admin can call `POST /api/register`. With open registration, one person could make many accounts and pass the booking limit. The new account has the role `user`, and the admin stays logged in. `bin/create-admin` creates the first admin (section 8). There is no endpoint to change a password.
 
 ```json
 POST /api/login
@@ -306,6 +308,7 @@ POST /api/login
 - The past is removed from the result. For the current day, the first free slot starts no earlier than now, rounded up to the next minute.
 - Gaps shorter than 15 minutes are omitted.
 - A disabled room has an empty `free_slots` list.
+- A day whose free time would start after the booking horizon has an empty list. On the last day within the horizon, a slot can reach past it, although a booking cannot start there.
 - A free slot may be longer than 4 hours. A single booking still may not.
 
 The result is informational. Only `POST /api/bookings` reserves time.
@@ -325,7 +328,7 @@ POST /api/bookings
           "attendees": ["bob@example.com", "carol@example.com"]}}
 ```
 
-The owner is always the authenticated user. Title: 1 to 200 characters. `attendees` is required, may be empty, and has at most 499 items. Invalid duration or a start time that is not in the future returns `422 validation_failed`.
+The owner is always the authenticated user. Title: 1 to 200 characters. `attendees` is required, may be empty, and has at most 499 items. Invalid duration, or a start time that is not in the future or is more than 90 days ahead, returns `422 validation_failed`.
 
 `GET /api/bookings` is paginated, ordered by `starts_at` descending, then ID. It includes all statuses and accepts an optional `status` filter. Users get their own bookings and admins get all bookings. The query first selects one page of booking IDs and then joins rooms and attendees. Applying `LIMIT` directly to the joined rows would count attendees instead of bookings.
 
@@ -408,7 +411,8 @@ SET LOCAL lock_timeout = '5s';
 1. SELECT id, email FROM users WHERE id = :user_id FOR NO KEY UPDATE;
 2. SELECT capacity, is_active FROM rooms WHERE id = :room_id FOR NO KEY UPDATE;
 3. now = clock.now()          -- read after any lock wait
-4. Check: slot starts after now; room is active; 1 + attendees <= capacity
+4. Check: slot starts after now, at most 90 days ahead; room is active;
+   1 + attendees <= capacity
 5. SELECT COUNT(*) FROM bookings
    WHERE user_id = :user_id AND status = 'active' AND starts_at > :now;
    If the count is 3 or more, fail with booking_limit_reached.
@@ -479,6 +483,8 @@ The retry stays as a safety net. The application runs the **whole** transaction 
 | Session fixation | `session_regenerate_id(true)` after login | A known old ID becomes useless |
 | Session lifetime | 30 minutes idle, 8 hours maximum, checked by the application | Limits the use of a stolen session |
 | CSRF | Section 4.2 | Other sites cannot change data for the user |
+| Accounts | Only an admin creates them; the first admin comes from `bin/create-admin` | One person cannot pass the booking limit with many accounts |
+| Session files | Rate limits in the web server (section 6.2) | Slows attempts to fill the disk |
 | Authorization | Checked on the server for every action; the user and role are loaded from the database on each request | Client data is never trusted |
 | Mass assignment | Allowed-field list and readonly DTOs | `role`, `user_id` and `status` cannot be set |
 | XSS | Escape all HTML output; `Content-Security-Policy: default-src 'self'` | Stored text cannot run as script |
@@ -488,13 +494,17 @@ The retry stays as a safety net. The application runs the **whole** transaction 
 
 `PDO::ATTR_ERRMODE` is `PDO::ERRMODE_EXCEPTION`. With native prepared statements, each named placeholder is used once per query.
 
-Registration returns `409 email_taken`, which reveals that an account exists. Hiding this needs email verification, which is out of scope.
+Registration returns `409 email_taken`, which reveals that an account exists. Only admins see this response.
 
 For local development, HTTPS is recommended. Clients differ in whether they send `Secure` cookies over `http://localhost`.
 
 ### 6.1 Login rate limiting
 
-There are two fixed 15-minute windows: 5 attempts per pair of email and IP address, and 20 attempts per IP address. `key_hash` is a SHA-256 hash of the key type and its values. The IP address comes from `REMOTE_ADDR`; forwarding headers are not trusted.
+There are two fixed 15-minute windows: 5 attempts per pair of email and IP address, and 20 attempts per IP address. `key_hash` is a SHA-256 hash of the key type and its values.
+
+The IP address is `REMOTE_ADDR`. `X-Forwarded-For` is read only when `REMOTE_ADDR` is in `TRUSTED_PROXIES`, which is empty by default. Without this setting, all users behind a reverse proxy would share one limit; trusting the header from anyone would let a client choose its address. Each proxy appends the address it saw, so `ClientAddressResolver` reads the header from the end and takes the first address that is not a trusted proxy. It stops at a value that is not an IP address and keeps the last accepted one.
+
+The IP counter is checked first. When it is over the limit, the request fails at once, so a blocked address cannot add a row for each new email. `bin/prune-login-throttles` deletes the rows whose window has ended.
 
 Each attempt is counted **before** the password check, with one atomic statement, so parallel requests cannot pass the limit:
 
@@ -512,6 +522,10 @@ RETURNING attempts, window_started_at;
 A returned count above the limit gives `429` with `Retry-After`. A successful login deletes the email-and-IP counter but not the IP counter. The counter update is committed independently of the rest of the login.
 
 This design limits guessing from one address. It does not stop an attack on one account from many addresses.
+
+### 6.2 Session files
+
+A request without a valid session can create a session file. `GET /api/csrf-token` without a cookie creates one, and so does any route that reads the session when the cookie has an unknown ID, because in strict mode PHP starts a new session. PHP's garbage collection removes files that were not used for 8 hours, which does not stop many requests in a shorter time. The limit belongs in the web server, which can reject a request before PHP runs: `deploy/nginx.conf.example` limits all requests per address, and the token endpoint more strictly. The application has no such limit, and a limit per address does not stop many addresses.
 
 ## 7. Logging and Errors
 
@@ -531,14 +545,18 @@ UPDATE bookings SET status = 'completed' WHERE status = 'active' AND ends_at <= 
 
 Cron runs it every 5 minutes. A finished booking can therefore stay `active` for a short time. This does not affect the limit or new bookings, because both consider only future times.
 
-Environment variables: `APP_ENV`, `APP_TIMEZONE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `LOG_PATH`. Integration tests use a separate database and must refuse to run unless `APP_ENV=test` and the database name ends with `_test`.
+`bin/prune-login-throttles` runs every hour and deletes the login counters whose window has ended. An attempt that restarts a window at the same moment keeps its row, because PostgreSQL checks the condition again after waiting for the row.
+
+`bin/create-admin <email> <name>` creates an admin. It reads the password from standard input, so it is not in the shell history or the process list, and hides the typing on a Unix terminal. It uses the same validation as the API. It works in every `APP_ENV` and never changes an existing account. It exits with code 2 for wrong arguments and 1 for other errors.
+
+Environment variables: `APP_ENV`, `APP_TIMEZONE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `LOG_PATH`, `SESSION_PATH`, `TRUSTED_PROXIES`. Integration tests use a separate database and must refuse to run unless `APP_ENV=test` and the database name ends with `_test`.
 
 ## 9. Testing Strategy
 
 | Level | Scope |
 |---|---|
-| Unit (no database) | `TimeSlot` boundaries (14, 15, 240 and 241 minutes), time zones, `BookingPolicy` with a fake clock (start equal to now, capacity equal to and above the limit), availability gaps |
-| Integration (test database) | All endpoints, status codes, error format, permissions, CSRF, protected fields, rate limit, adjacent bookings, rebooking after cancellation, statistics for an empty room and for partial overlap |
+| Unit (no database) | `TimeSlot` boundaries (14, 15, 240 and 241 minutes), time zones, `BookingPolicy` with a fake clock (start equal to now, start at and past the horizon, capacity equal to and above the limit), accepted years, the address of the client, the login limit, availability gaps |
+| Integration (test database) | All endpoints, status codes, error format, permissions, CSRF, protected fields, rate limit, adjacent bookings, rebooking after cancellation, statistics for an empty room and for partial overlap, a trusted and an untrusted proxy, `bin/create-admin` and `bin/prune-login-throttles` as real processes |
 | Concurrency | Section 5.6 |
 
 CI runs PHP_CodeSniffer (PSR-12), PHPStan and PHPUnit with a PostgreSQL service.
@@ -560,3 +578,8 @@ CI runs PHP_CodeSniffer (PSR-12), PHPStan and PHPUnit with a PostgreSQL service.
 | 11 | Disabling a room or reducing capacity | Existing bookings stay unchanged |
 | 12 | What do users see on the schedule page? | All booked times; titles and owners only for their own bookings |
 | 13 | How does a person log in to view `/schedule` in a browser? | Through the API from the same browser. The task requires no HTML login form, so none is added. |
+| 14 | Who creates accounts? | An admin. A company email domain with email verification was the alternative; it needs a mail service |
+| 15 | How far ahead can a booking start? | 90 days |
+| 16 | When is `X-Forwarded-For` trusted? | Only from the addresses in `TRUSTED_PROXIES`; none by default |
+| 17 | Where are requests that create sessions limited? | In the web server |
+| 18 | Which years do dates accept? | 2000 to 2100 |

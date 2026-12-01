@@ -1,0 +1,49 @@
+# Example for nginx with PHP-FPM. Include it in the "http" block, for example as
+# /etc/nginx/conf.d/roombook.conf. Replace the names, the paths and the PHP-FPM address.
+
+# A request without a valid session cookie can create a session file, and many such requests
+# can fill the disk. GET /api/csrf-token creates one without a cookie, and every route that
+# reads the session creates one for an unknown cookie. So all requests have a limit per
+# address, and the token endpoint has a lower one.
+#
+# Users behind one NAT share an address. Raise the limits if they get status 429.
+limit_req_zone $binary_remote_addr zone=roombook_all:10m rate=10r/s;
+limit_req_zone $binary_remote_addr zone=roombook_token:10m rate=20r/m;
+
+server {
+    listen 443 ssl;
+    server_name roombook.example.com;
+
+    ssl_certificate     /etc/ssl/certs/roombook.pem;
+    ssl_certificate_key /etc/ssl/private/roombook.key;
+
+    root /var/www/roombook/public;
+
+    # Use these lines only if nginx is behind another proxy or a load balancer. List only the
+    # addresses of that proxy. nginx then sees the address of the client, so the limits and
+    # PHP get it, and TRUSTED_PROXIES must stay empty.
+    # set_real_ip_from 10.0.0.10;
+    # real_ip_header X-Forwarded-For;
+    # real_ip_recursive on;
+
+    limit_req_status 429;
+
+    # A location with its own limit_req does not inherit the limit of the server.
+    limit_req zone=roombook_all burst=40 nodelay;
+
+    location = /api/csrf-token {
+        limit_req zone=roombook_all burst=40 nodelay;
+        limit_req zone=roombook_token burst=10 nodelay;
+
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $document_root/index.php;
+        fastcgi_pass 127.0.0.1:9000;
+    }
+
+    # Every request goes to the front controller. No other file is served.
+    location / {
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $document_root/index.php;
+        fastcgi_pass 127.0.0.1:9000;
+    }
+}

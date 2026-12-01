@@ -53,7 +53,7 @@ final readonly class Request
 
         $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
         $uri = $_SERVER['REQUEST_URI'] ?? '/';
-        // Forwarding headers are not trusted, because a client can set them.
+        // Forwarding headers are read only by ClientAddressResolver, because a client can set them.
         $remoteAddress = $_SERVER['REMOTE_ADDR'] ?? '';
 
         // One extra byte is enough to detect a body over the limit.

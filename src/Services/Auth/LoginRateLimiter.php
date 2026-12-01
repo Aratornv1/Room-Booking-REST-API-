@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Roombook\Services\Auth;
 
+use DateTimeImmutable;
 use Roombook\Services\Auth\Exception\TooManyLoginAttemptsException;
 use Roombook\Services\ClockInterface;
 
@@ -24,32 +25,16 @@ final readonly class LoginRateLimiter
 
     /**
      * Counts an attempt. Call it before the password check, so that parallel requests are counted.
+     * The IP address is checked first. A blocked address cannot add a counter for each new email.
      *
      * @throws TooManyLoginAttemptsException
      */
     public function registerAttempt(string $email, string $ip): void
     {
         $now = $this->clock->now();
-        $cutoff = $now->modify('-' . self::WINDOW_SECONDS . ' seconds');
-        $retryAfterSeconds = 0;
 
-        $limits = [
-            self::emailAndIpKey($email, $ip) => self::MAX_PER_EMAIL_AND_IP,
-            self::hashKey('ip', $ip) => self::MAX_PER_IP,
-        ];
-
-        foreach ($limits as $keyHash => $limit) {
-            $throttle = $this->throttles->recordAttempt((string) $keyHash, $now, $cutoff);
-
-            if ($throttle->attempts > $limit) {
-                $windowEnd = $throttle->windowStartedAt->getTimestamp() + self::WINDOW_SECONDS;
-                $retryAfterSeconds = max($retryAfterSeconds, $windowEnd - $now->getTimestamp(), 1);
-            }
-        }
-
-        if ($retryAfterSeconds > 0) {
-            throw new TooManyLoginAttemptsException($retryAfterSeconds);
-        }
+        $this->countAttempt(self::hashKey('ip', $ip), self::MAX_PER_IP, $now);
+        $this->countAttempt(self::emailAndIpKey($email, $ip), self::MAX_PER_EMAIL_AND_IP, $now);
     }
 
     /**
@@ -58,6 +43,38 @@ final readonly class LoginRateLimiter
     public function resetAfterSuccess(string $email, string $ip): void
     {
         $this->throttles->reset(self::emailAndIpKey($email, $ip));
+    }
+
+    /**
+     * Deletes the counters whose window has ended. They have no effect on the limits.
+     *
+     * @return int The number of deleted counters
+     */
+    public function deleteExpired(): int
+    {
+        return $this->throttles->deleteExpired(self::cutoff($this->clock->now()));
+    }
+
+    /**
+     * @throws TooManyLoginAttemptsException
+     */
+    private function countAttempt(string $keyHash, int $limit, DateTimeImmutable $now): void
+    {
+        $throttle = $this->throttles->recordAttempt($keyHash, $now, self::cutoff($now));
+
+        if ($throttle->attempts > $limit) {
+            $windowEnd = $throttle->windowStartedAt->getTimestamp() + self::WINDOW_SECONDS;
+
+            throw new TooManyLoginAttemptsException(max($windowEnd - $now->getTimestamp(), 1));
+        }
+    }
+
+    /**
+     * A window that started at or before this time has ended.
+     */
+    private static function cutoff(DateTimeImmutable $now): DateTimeImmutable
+    {
+        return $now->modify('-' . self::WINDOW_SECONDS . ' seconds');
     }
 
     private static function emailAndIpKey(string $email, string $ip): string

@@ -9,6 +9,7 @@ use PDO;
 use Roombook\Domain\User\Role;
 use Roombook\Http\ApiRoutes;
 use Roombook\Http\Application;
+use Roombook\Http\ClientAddressResolver;
 use Roombook\Http\ErrorHandler;
 use Roombook\Http\ExceptionMapper;
 use Roombook\Http\MiddlewareSet;
@@ -49,7 +50,9 @@ final class ApplicationFactory
             $clock,
         );
         $timeZone = new DateTimeZone(($env['APP_TIMEZONE'] ?? '') ?: 'UTC');
-        $controllers = (new ControllerFactory($connection, $users, $session, $clock, $timeZone))->createControllers();
+        $clientAddresses = ClientAddressResolver::fromList($env['TRUSTED_PROXIES'] ?? '');
+        $controllers = (new ControllerFactory($connection, $users, $session, $clock, $timeZone, $clientAddresses))
+            ->createControllers();
 
         $requestContext = new RequestContext();
         $middleware = new MiddlewareSet(

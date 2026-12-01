@@ -50,4 +50,15 @@ final readonly class PdoLoginThrottleRepository implements LoginThrottleReposito
             ->prepare('DELETE FROM login_throttles WHERE key_hash = :key_hash')
             ->execute(['key_hash' => $keyHash]);
     }
+
+    public function deleteExpired(DateTimeImmutable $cutoff): int
+    {
+        // A window that a parallel attempt restarts no longer matches, so PostgreSQL keeps it.
+        $statement = $this->connection->pdo()->prepare(
+            'DELETE FROM login_throttles WHERE window_started_at <= :cutoff',
+        );
+        $statement->execute(['cutoff' => PostgresTime::format($cutoff)]);
+
+        return $statement->rowCount();
+    }
 }

@@ -1,0 +1,74 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use Roombook\Domain\User\EmailTakenException;
+use Roombook\Domain\User\Role;
+use Roombook\Infrastructure\Config\DatabaseConfig;
+use Roombook\Infrastructure\Config\Env;
+use Roombook\Infrastructure\Database\Connection;
+use Roombook\Infrastructure\Database\ConnectionFactory;
+use Roombook\Infrastructure\Database\PdoUserRepository;
+use Roombook\Services\Auth\PasswordHasher;
+use Roombook\Services\Auth\RegistrationService;
+use Roombook\Services\Validation\RegisterValidator;
+use Roombook\Services\Validation\ValidationException;
+
+require __DIR__ . '/../vendor/autoload.php';
+
+ini_set('zend.exception_ignore_args', '1');
+
+$arguments = is_array($_SERVER['argv'] ?? null) ? array_slice($_SERVER['argv'], 1) : [];
+
+if (count($arguments) !== 2 || !is_string($arguments[0]) || !is_string($arguments[1])) {
+    fwrite(STDERR, "Usage: bin/create-admin <email> <name>\nThe password is read from standard input.\n");
+    exit(2);
+}
+
+[$email, $name] = $arguments;
+
+// The password is not an argument, because other users and the shell history can see arguments.
+$isTerminal = stream_isatty(STDIN);
+$canHideInput = $isTerminal && PHP_OS_FAMILY !== 'Windows';
+
+if ($isTerminal) {
+    fwrite(STDERR, $canHideInput ? 'Password: ' : 'Password (it will be visible): ');
+}
+
+if ($canHideInput) {
+    shell_exec('stty -echo');
+}
+
+$line = fgets(STDIN);
+
+if ($canHideInput) {
+    shell_exec('stty echo');
+    fwrite(STDERR, PHP_EOL);
+}
+
+// Only the line break is removed, because spaces can be a part of the password.
+$password = $line === false ? '' : rtrim($line, "\r\n");
+
+try {
+    $data = (new RegisterValidator())->validate(['name' => $name, 'email' => $email, 'password' => $password]);
+    $env = Env::load(dirname(__DIR__) . '/.env');
+    $users = new PdoUserRepository(new Connection(
+        static fn (): PDO => ConnectionFactory::create(DatabaseConfig::fromEnv($env)),
+    ));
+    $admin = (new RegistrationService($users, new PasswordHasher()))->register($data, Role::Admin);
+    echo 'Created the admin ' . $admin->email . '.' . PHP_EOL;
+} catch (ValidationException $exception) {
+    foreach ($exception->details as $field => $message) {
+        fwrite(STDERR, 'Error: ' . $field . ': ' . $message . PHP_EOL);
+    }
+
+    exit(1);
+} catch (EmailTakenException $exception) {
+    // An existing account keeps its role.
+    fwrite(STDERR, 'Error: ' . $exception->getMessage() . PHP_EOL);
+    exit(1);
+} catch (Throwable $exception) {
+    fwrite(STDERR, 'Error: ' . $exception->getMessage() . PHP_EOL);
+    exit(1);
+}

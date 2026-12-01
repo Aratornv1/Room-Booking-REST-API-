@@ -9,6 +9,7 @@ use Roombook\Domain\Booking\Exception\BookingLimitReachedException;
 use Roombook\Domain\Booking\Exception\BookingNotCancellableException;
 use Roombook\Domain\Booking\Exception\BookingNotFoundException;
 use Roombook\Domain\Booking\Exception\BookingOverlapException;
+use Roombook\Domain\Booking\Exception\BookingTooFarAheadException;
 use Roombook\Domain\Booking\Exception\RoomCapacityExceededException;
 use Roombook\Domain\Booking\Exception\RoomDisabledException;
 use Roombook\Domain\Exception\DomainException;
@@ -18,6 +19,7 @@ use Roombook\Domain\User\EmailTakenException;
 use Roombook\Http\Exception\HttpException;
 use Roombook\Services\Auth\Exception\InvalidCredentialsException;
 use Roombook\Services\Auth\Exception\TooManyLoginAttemptsException;
+use Roombook\Services\Booking\BookingPolicy;
 use Roombook\Services\Exception\TemporarilyUnavailableException;
 use Roombook\Services\Validation\ValidationException;
 
@@ -96,6 +98,12 @@ final class ExceptionMapper
                 'validation_failed',
                 'The request data is invalid.',
                 ['starts_at' => 'Must be in the future.'],
+            ),
+            $exception instanceof BookingTooFarAheadException => new HttpException(
+                422,
+                'validation_failed',
+                'The request data is invalid.',
+                ['starts_at' => 'Must be at most ' . BookingPolicy::MAX_DAYS_AHEAD . ' days from now.'],
             ),
             $exception instanceof TemporarilyUnavailableException => new HttpException(
                 503,

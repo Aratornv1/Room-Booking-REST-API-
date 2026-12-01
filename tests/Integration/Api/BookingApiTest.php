@@ -18,8 +18,8 @@ final class BookingApiTest extends BookingApiTestCase
     public function testCreatesABookingWithAttendeesInUtc(): void
     {
         $response = $this->loggedInAs(Role::User)->request('POST', '/api/bookings', self::booking(changes: [
-            'starts_at' => '2099-01-01T12:00:00+02:00',
-            'ends_at' => '2099-01-01T13:00:00+02:00',
+            'starts_at' => self::day() . 'T12:00:00+02:00',
+            'ends_at' => self::day() . 'T13:00:00+02:00',
             'attendees' => [' Carol@Example.com', 'bob@example.com'],
         ]));
 
@@ -29,8 +29,9 @@ final class BookingApiTest extends BookingApiTestCase
             'id' => 1,
             'title' => 'Planning',
             'status' => 'active',
-            'starts_at' => '2099-01-01T10:00:00Z',
-            'ends_at' => '2099-01-01T11:00:00Z',
+            // The request used the offset +02:00.
+            'starts_at' => self::day() . 'T10:00:00Z',
+            'ends_at' => self::day() . 'T11:00:00Z',
             'room' => ['id' => 1, 'name' => 'Blue'],
             'owner_id' => 1,
             'attendees' => ['bob@example.com', 'carol@example.com'],
@@ -218,12 +219,24 @@ final class BookingApiTest extends BookingApiTestCase
     {
         yield 'owner set by the client' => ['user_id', ['user_id' => 99]];
         yield 'status set by the client' => ['status', ['status' => 'completed']];
-        yield 'time without a zone' => ['starts_at', ['starts_at' => '2099-01-01T10:00:00']];
-        yield 'too short' => ['ends_at', ['ends_at' => '2099-01-01T10:14:00Z']];
-        yield 'too long' => ['ends_at', ['ends_at' => '2099-01-01T14:01:00Z']];
+        yield 'time without a zone' => ['starts_at', ['starts_at' => self::day() . 'T10:00:00']];
+        yield 'too short' => ['ends_at', ['ends_at' => self::day() . 'T10:14:00Z']];
+        yield 'too long' => ['ends_at', ['ends_at' => self::day() . 'T14:01:00Z']];
         yield 'in the past' => [
             'starts_at',
             ['starts_at' => '2000-01-01T10:00:00Z', 'ends_at' => '2000-01-01T11:00:00Z'],
+        ];
+        yield 'beyond the horizon' => [
+            'starts_at',
+            [
+                'starts_at' => self::dayFromToday(92) . 'T10:00:00Z',
+                'ends_at' => self::dayFromToday(92) . 'T11:00:00Z',
+            ],
+        ];
+        // In UTC this is the year 10000, which could not be read back from the database.
+        yield 'year after 9999 in UTC' => [
+            'starts_at',
+            ['starts_at' => '9999-12-31T23:00:00-05:00', 'ends_at' => '9999-12-31T23:30:00-05:00'],
         ];
         yield 'blank title' => ['title', ['title' => ' ']];
         yield 'title too long' => ['title', ['title' => str_repeat('a', 201)]];
@@ -231,6 +244,18 @@ final class BookingApiTest extends BookingApiTestCase
         yield 'attendees not a list' => ['attendees', ['attendees' => ['a' => 'a@example.com']]];
         yield 'invalid attendee' => ['attendees', ['attendees' => ['nobody']]];
         yield 'repeated attendee' => ['attendees', ['attendees' => ['a@example.com', 'A@example.com']]];
+    }
+
+    public function testABookingNearTheEndOfTheHorizonIsAccepted(): void
+    {
+        $day = self::dayFromToday(89);
+
+        $response = $this->loggedInAs(Role::User)->request('POST', '/api/bookings', self::booking(changes: [
+            'starts_at' => $day . 'T10:00:00Z',
+            'ends_at' => $day . 'T11:00:00Z',
+        ]));
+
+        self::assertSame(201, $response->status, $response->body . $this->serverLog());
     }
 
     public function testTheOwnerCannotBeListedAsAnAttendee(): void

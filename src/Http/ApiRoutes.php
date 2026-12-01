@@ -24,7 +24,8 @@ final class ApiRoutes
 
         $router = new Router();
         $router->add('GET', '/api/csrf-token', $auth->csrfToken(...));
-        $router->add('POST', '/api/register', $auth->register(...), [$csrf]);
+        // Only an admin creates accounts. Open registration would let one person pass the booking limit.
+        $router->add('POST', '/api/register', $auth->register(...), [$authenticate, $csrf, $admin]);
         $router->add('POST', '/api/login', $auth->login(...), [$csrf]);
         $router->add('POST', '/api/logout', $auth->logout(...), [$authenticate, $csrf]);
 

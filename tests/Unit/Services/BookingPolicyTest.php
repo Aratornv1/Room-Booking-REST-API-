@@ -11,6 +11,7 @@ use Roombook\Services\Booking\BookingPolicy;
 use Roombook\Domain\Booking\BookingStatus;
 use Roombook\Domain\Booking\Exception\BookingInPastException;
 use Roombook\Domain\Booking\Exception\BookingLimitReachedException;
+use Roombook\Domain\Booking\Exception\BookingTooFarAheadException;
 use Roombook\Domain\Booking\Exception\RoomCapacityExceededException;
 use Roombook\Domain\Booking\Exception\RoomDisabledException;
 use Roombook\Domain\Booking\TimeSlot;
@@ -23,6 +24,16 @@ final class BookingPolicyTest extends TestCase
     {
         // The owner and 3 guests fill a room for 4.
         (new BookingPolicy())->assertCanBook(self::room(), self::slot(), 3, 2, self::before());
+
+        $this->expectNotToPerformAssertions();
+    }
+
+    public function testAllowsABookingThatStartsExactlyAtTheHorizon(): void
+    {
+        // 90 days before the start of the slot.
+        $now = new DateTimeImmutable('2029-10-03T10:00:00Z');
+
+        (new BookingPolicy())->assertCanBook(self::room(), self::slot(), 0, 0, $now);
 
         $this->expectNotToPerformAssertions();
     }
@@ -58,6 +69,13 @@ final class BookingPolicyTest extends TestCase
 
         yield 'starts now' => [BookingInPastException::class, true, 0, 0, '2030-01-01T10:00:00Z'];
         yield 'already started' => [BookingInPastException::class, true, 0, 0, '2030-01-01T10:30:00Z'];
+        yield 'one minute beyond the horizon' => [
+            BookingTooFarAheadException::class,
+            true,
+            0,
+            0,
+            '2029-10-03T09:59:00Z',
+        ];
         yield 'disabled room' => [RoomDisabledException::class, false, 0, 0, $before];
         yield 'owner makes the room too full' => [RoomCapacityExceededException::class, true, 4, 0, $before];
         yield 'fourth booking' => [BookingLimitReachedException::class, true, 0, 3, $before];

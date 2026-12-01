@@ -6,6 +6,7 @@ namespace Roombook\Tests\Integration\Api;
 
 use CurlHandle;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Roombook\Domain\User\Role;
 
 final class AuthApiTest extends ApiTestCase
 {
@@ -32,12 +33,12 @@ final class AuthApiTest extends ApiTestCase
         self::assertSame($client->fetchCsrfToken(), $client->fetchCsrfToken());
     }
 
-    public function testRegistrationCreatesAUserWithoutLoggingIn(): void
+    public function testAnAdminCreatesAUserAndStaysLoggedIn(): void
     {
-        $client = $this->client();
-        $client->fetchCsrfToken();
+        $admin = $this->loggedInAs(Role::Admin);
+        $adminSessionId = $admin->sessionId;
 
-        $response = $client->request('POST', '/api/register', [
+        $response = $admin->request('POST', '/api/register', [
             'name' => ' Alice ',
             'email' => 'Alice@Example.com',
             'password' => self::PASSWORD,
@@ -48,20 +49,46 @@ final class AuthApiTest extends ApiTestCase
         self::assertSame('alice@example.com', $response->string('data', 'email'));
         self::assertSame('user', $response->string('data', 'role'));
         self::assertStringNotContainsString('password', $response->body);
-        self::assertSame(401, $client->request('POST', '/api/logout')->status);
+        // The admin does not become the new user.
+        self::assertSame($adminSessionId, $admin->sessionId);
+        self::assertSame(200, $admin->request('GET', '/api/stats/rooms?from=2030-01-01T00:00:00Z'
+            . '&to=2030-02-01T00:00:00Z')->status);
 
-        $statement = $this->pdo->query('SELECT password_hash FROM users');
+        $statement = $this->pdo->query("SELECT password_hash FROM users WHERE email = 'alice@example.com'");
         self::assertNotFalse($statement);
         self::assertTrue(password_verify(self::PASSWORD, (string) $statement->fetchColumn()));
+    }
+
+    public function testOnlyAnAdminCanCreateAccounts(): void
+    {
+        $body = ['name' => 'Mallory', 'email' => 'mallory@example.com', 'password' => self::PASSWORD];
+        $guest = $this->client();
+        $guest->fetchCsrfToken();
+        $user = $this->loggedInAs(Role::User);
+
+        $byGuest = $guest->request('POST', '/api/register', $body);
+        $byUser = $user->request('POST', '/api/register', $body);
+
+        self::assertSame([401, 'unauthenticated'], [$byGuest->status, $byGuest->string('error', 'code')]);
+        self::assertSame([403, 'forbidden'], [$byUser->status, $byUser->string('error', 'code')]);
+        // Only the account of the user who tried exists.
+        self::assertSame(1, $this->rowCount('users'));
+    }
+
+    public function testRegistrationNeedsACsrfToken(): void
+    {
+        $admin = $this->loggedInAs(Role::Admin);
+        $admin->csrfToken = null;
+
+        $response = $admin->request('POST', '/api/register', []);
+
+        self::assertSame([403, 'csrf_token_invalid'], [$response->status, $response->string('error', 'code')]);
     }
 
     #[DataProvider('protectedFields')]
     public function testAClientCannotSetProtectedFields(string $field): void
     {
-        $client = $this->client();
-        $client->fetchCsrfToken();
-
-        $response = $client->request('POST', '/api/register', [
+        $response = $this->loggedInAs(Role::Admin)->request('POST', '/api/register', [
             'name' => 'Mallory',
             'email' => 'mallory@example.com',
             'password' => self::PASSWORD,
@@ -70,7 +97,8 @@ final class AuthApiTest extends ApiTestCase
 
         self::assertSame(422, $response->status);
         self::assertSame('This field is not allowed.', $response->string('error', 'details', $field));
-        self::assertSame(0, $this->rowCount('users'));
+        // Only the account of the admin exists.
+        self::assertSame(1, $this->rowCount('users'));
     }
 
     /**
@@ -86,10 +114,8 @@ final class AuthApiTest extends ApiTestCase
     public function testATakenEmailIsAConflict(): void
     {
         $this->register('alice@example.com');
-        $client = $this->client();
-        $client->fetchCsrfToken();
 
-        $response = $client->request('POST', '/api/register', [
+        $response = $this->loggedInAs(Role::Admin)->request('POST', '/api/register', [
             'name' => 'Other',
             'email' => 'ALICE@example.com',
             'password' => self::PASSWORD,
@@ -99,11 +125,11 @@ final class AuthApiTest extends ApiTestCase
         self::assertSame('email_taken', $response->string('error', 'code'));
     }
 
-    #[DataProvider('changingRoutes')]
-    public function testChangingRoutesNeedACsrfToken(string $path): void
+    public function testLoginNeedsACsrfToken(): void
     {
         $this->register('alice@example.com');
         $client = $this->client();
+        $path = '/api/login';
 
         // Without a session.
         $response = $client->request('POST', $path, []);
@@ -119,15 +145,6 @@ final class AuthApiTest extends ApiTestCase
         $wrongToken = $client->request('POST', $path, []);
 
         self::assertSame([403, 403], [$withoutToken->status, $wrongToken->status]);
-    }
-
-    /**
-     * @return iterable<string, array{string}>
-     */
-    public static function changingRoutes(): iterable
-    {
-        yield 'register' => ['/api/register'];
-        yield 'login' => ['/api/login'];
     }
 
     public function testLogoutNeedsACsrfToken(): void
@@ -286,6 +303,32 @@ final class AuthApiTest extends ApiTestCase
         self::assertLessThanOrEqual(900, $retryAfter);
     }
 
+    public function testAClientCannotPassTheLimitWithAForwardedAddress(): void
+    {
+        $client = $this->client();
+        $client->fetchCsrfToken();
+        $statuses = [];
+
+        for ($attempt = 1; $attempt <= 6; $attempt++) {
+            $statuses[] = $this->loginThroughHeader($client, '198.51.100.' . $attempt)->status;
+        }
+
+        self::assertSame([401, 401, 401, 401, 401, 429], $statuses);
+    }
+
+    public function testClientsBehindATrustedProxyHaveTheirOwnLimits(): void
+    {
+        $client = $this->client(self::PROXY_SERVER);
+        $client->fetchCsrfToken();
+
+        for ($attempt = 1; $attempt <= 5; $attempt++) {
+            self::assertSame(401, $this->loginThroughHeader($client, '198.51.100.1')->status);
+        }
+
+        self::assertSame(429, $this->loginThroughHeader($client, '198.51.100.1')->status);
+        self::assertSame(401, $this->loginThroughHeader($client, '198.51.100.2')->status);
+    }
+
     public function testParallelAttemptsCannotPassTheLimit(): void
     {
         $multi = curl_multi_init();
@@ -343,9 +386,7 @@ final class AuthApiTest extends ApiTestCase
 
     private function register(string $email): void
     {
-        $client = $this->client();
-        $client->fetchCsrfToken();
-        $response = $client->request('POST', '/api/register', [
+        $response = $this->loggedInAs(Role::Admin)->request('POST', '/api/register', [
             'name' => 'Alice',
             'email' => $email,
             'password' => self::PASSWORD,
@@ -357,6 +398,16 @@ final class AuthApiTest extends ApiTestCase
     private function login(ApiClient $client, string $email, string $password): ApiResponse
     {
         return $client->request('POST', '/api/login', ['email' => $email, 'password' => $password]);
+    }
+
+    private function loginThroughHeader(ApiClient $client, string $forwardedFor): ApiResponse
+    {
+        return $client->request(
+            'POST',
+            '/api/login',
+            ['email' => 'alice@example.com', 'password' => 'wrong password'],
+            ['X-Forwarded-For' => $forwardedFor],
+        );
     }
 
     private function loggedInClient(): ApiClient

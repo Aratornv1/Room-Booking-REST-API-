@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Roombook\Http\Controller;
 
+use Roombook\Http\ClientAddressResolver;
 use Roombook\Http\Request;
 use Roombook\Http\Response;
 use Roombook\Services\Auth\AuthenticationService;
@@ -22,6 +23,7 @@ final readonly class AuthController
         private RegisterValidator $registerValidator,
         private LoginValidator $loginValidator,
         private UserPresenter $userPresenter,
+        private ClientAddressResolver $clientAddresses,
     ) {
     }
 
@@ -40,7 +42,7 @@ final readonly class AuthController
     public function login(Request $request): Response
     {
         $data = $this->loginValidator->validate($request->json());
-        $user = $this->authentication->authenticate($data, $request->remoteAddress);
+        $user = $this->authentication->authenticate($data, $this->clientAddresses->resolve($request));
         $token = $this->session->logIn($user->id);
 
         return Response::json(['data' => ['user' => $this->userPresenter->loggedIn($user), 'csrf_token' => $token]]);

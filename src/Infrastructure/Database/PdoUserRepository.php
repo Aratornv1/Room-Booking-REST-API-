@@ -51,16 +51,21 @@ final readonly class PdoUserRepository implements UserRepositoryInterface
         return self::mapToUser($statement->fetch());
     }
 
-    public function create(string $name, string $email, string $passwordHash): User
+    public function create(string $name, string $email, string $passwordHash, Role $role): User
     {
         $statement = $this->connection->pdo()->prepare(
-            'INSERT INTO users (name, email, password_hash)
-             VALUES (:name, :email, :password_hash)
+            'INSERT INTO users (name, email, password_hash, role)
+             VALUES (:name, :email, :password_hash, :role)
              RETURNING ' . self::COLUMNS,
         );
 
         try {
-            $statement->execute(['name' => $name, 'email' => $email, 'password_hash' => $passwordHash]);
+            $statement->execute([
+                'name' => $name,
+                'email' => $email,
+                'password_hash' => $passwordHash,
+                'role' => $role->value,
+            ]);
         } catch (PDOException $exception) {
             $isTakenEmail = $exception->getCode() === self::UNIQUE_VIOLATION
                 && str_contains($exception->getMessage(), 'users_email_key');

@@ -3,7 +3,9 @@ parameters:
     phpVersion: 80500
     paths:
         - bin/complete-bookings
+        - bin/create-admin
         - bin/migrate
+        - bin/prune-login-throttles
         - public
         - src
         - tests

@@ -15,6 +15,7 @@ use Roombook\Factory\Controller\RoomControllerFactory;
 use Roombook\Factory\Controller\ScheduleControllerFactory;
 use Roombook\Factory\Controller\ShowBookingControllerFactory;
 use Roombook\Factory\Controller\StatisticsControllerFactory;
+use Roombook\Http\ClientAddressResolver;
 use Roombook\Http\ControllerSet;
 use Roombook\Infrastructure\Database\Connection;
 use Roombook\Infrastructure\Database\PdoRoomRepository;
@@ -32,6 +33,7 @@ final readonly class ControllerFactory
         private SessionInterface $session,
         private ClockInterface $clock,
         private DateTimeZone $timeZone,
+        private ClientAddressResolver $clientAddresses,
     ) {
     }
 
@@ -40,7 +42,13 @@ final readonly class ControllerFactory
         $rooms = new PdoRoomRepository($this->connection);
 
         return new ControllerSet(
-            AuthControllerFactory::create($this->connection, $this->users, $this->session, $this->clock),
+            AuthControllerFactory::create(
+                $this->connection,
+                $this->users,
+                $this->session,
+                $this->clock,
+                $this->clientAddresses,
+            ),
             RoomControllerFactory::create($this->connection, $rooms),
             CreateBookingControllerFactory::create($this->connection, $rooms, $this->users, $this->clock),
             ListBookingsControllerFactory::create($this->connection),

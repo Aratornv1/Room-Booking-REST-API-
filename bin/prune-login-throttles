@@ -1,0 +1,40 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use Roombook\Infrastructure\Config\DatabaseConfig;
+use Roombook\Infrastructure\Config\Env;
+use Roombook\Infrastructure\Database\Connection;
+use Roombook\Infrastructure\Database\ConnectionFactory;
+use Roombook\Infrastructure\Database\PdoLoginThrottleRepository;
+use Roombook\Infrastructure\Logging\FileLogger;
+use Roombook\Infrastructure\SystemClock;
+use Roombook\Services\Auth\LoginRateLimiter;
+
+require __DIR__ . '/../vendor/autoload.php';
+
+ini_set('zend.exception_ignore_args', '1');
+
+$root = dirname(__DIR__);
+$runId = bin2hex(random_bytes(16));
+$logger = null;
+
+try {
+    $env = Env::load($root . '/.env');
+    $logger = FileLogger::fromEnv($env, $root);
+    $throttles = new PdoLoginThrottleRepository(new Connection(
+        static fn (): PDO => ConnectionFactory::create(DatabaseConfig::fromEnv($env)),
+    ));
+    $count = (new LoginRateLimiter($throttles, new SystemClock()))->deleteExpired();
+    $logger->info('Expired login counters deleted', ['request_id' => $runId, 'count' => $count]);
+    echo 'Deleted login counters: ' . $count . PHP_EOL;
+} catch (Throwable $exception) {
+    $logger?->error('prune-login-throttles failed', [
+        'request_id' => $runId,
+        'exception' => $exception::class,
+        'exception_message' => $exception->getMessage(),
+    ]);
+    fwrite(STDERR, 'Error: ' . $exception->getMessage() . PHP_EOL);
+    exit(1);
+}

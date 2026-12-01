@@ -8,6 +8,7 @@ use DateTimeImmutable;
 use Roombook\Domain\Booking\BookingStatus;
 use Roombook\Domain\Booking\Exception\BookingInPastException;
 use Roombook\Domain\Booking\Exception\BookingLimitReachedException;
+use Roombook\Domain\Booking\Exception\BookingTooFarAheadException;
 use Roombook\Domain\Booking\Exception\RoomCapacityExceededException;
 use Roombook\Domain\Booking\Exception\RoomDisabledException;
 use Roombook\Domain\Booking\TimeSlot;
@@ -22,10 +23,19 @@ final class BookingPolicy
     /** A future booking is active and has not started. The limit applies to every role. */
     public const int MAX_FUTURE_BOOKINGS = 3;
 
+    /** A booking can start at most this many days from now. */
+    public const int MAX_DAYS_AHEAD = 90;
+
+    public static function latestStart(DateTimeImmutable $now): DateTimeImmutable
+    {
+        return $now->modify('+' . self::MAX_DAYS_AHEAD . ' days');
+    }
+
     /**
      * Checks a new booking. The owner occupies a seat and is not part of the guest count.
      *
      * @throws BookingInPastException
+     * @throws BookingTooFarAheadException
      * @throws RoomDisabledException
      * @throws RoomCapacityExceededException
      * @throws BookingLimitReachedException
@@ -39,6 +49,10 @@ final class BookingPolicy
     ): void {
         if ($slot->start <= $now) {
             throw new BookingInPastException('The start must be in the future.');
+        }
+
+        if ($slot->start > self::latestStart($now)) {
+            throw new BookingTooFarAheadException('The start is too far in the future.');
         }
 
         if (!$room->isActive) {

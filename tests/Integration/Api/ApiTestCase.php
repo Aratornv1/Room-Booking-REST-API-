@@ -19,6 +19,9 @@ abstract class ApiTestCase extends DatabaseTestCase
 {
     protected const int SERVER_COUNT = 4;
 
+    /** Only this server trusts the local address as a proxy. */
+    protected const int PROXY_SERVER = 3;
+
     /** @var list<resource> */
     private static array $servers = [];
 
@@ -138,11 +141,11 @@ abstract class ApiTestCase extends DatabaseTestCase
         mkdir(self::$directory, 0700);
 
         for ($number = 0; $number < self::SERVER_COUNT; $number++) {
-            self::startServer();
+            self::startServer($number === self::PROXY_SERVER ? '127.0.0.1' : '');
         }
     }
 
-    private static function startServer(): void
+    private static function startServer(string $trustedProxies): void
     {
         $socket = stream_socket_server('tcp://127.0.0.1:0');
 
@@ -159,6 +162,7 @@ abstract class ApiTestCase extends DatabaseTestCase
         $environment = array_merge(self::testEnv(), [
             'SESSION_PATH' => self::$directory . '/sessions',
             'LOG_PATH' => self::$directory . '/log/app.log',
+            'TRUSTED_PROXIES' => $trustedProxies,
         ]);
         unset($environment['PHP_CLI_SERVER_WORKERS']);
 

@@ -126,7 +126,11 @@ final class FieldReader
         $time = DateTimeParser::parse($value);
 
         if ($time === null) {
-            $this->addError($field, 'Must be a date and time with a time zone, such as 2030-01-01T10:00:00+02:00.');
+            $this->addError($field, sprintf(
+                'Must be a date and time with a time zone in the years %d to %d, such as 2030-01-01T10:00:00+02:00.',
+                DateTimeParser::MIN_YEAR,
+                DateTimeParser::MAX_YEAR,
+            ));
         }
 
         return $time;

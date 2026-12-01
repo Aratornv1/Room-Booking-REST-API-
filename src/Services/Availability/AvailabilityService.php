@@ -6,6 +6,7 @@ namespace Roombook\Services\Availability;
 
 use DateTimeImmutable;
 use DateTimeZone;
+use Roombook\Services\Booking\BookingPolicy;
 use Roombook\Services\CalendarDay;
 use Roombook\Services\ClockInterface;
 use Roombook\Domain\Room\RoomNotFoundException;
@@ -32,10 +33,14 @@ final readonly class AvailabilityService
     {
         $room = $this->rooms->findById($roomId) ?? throw new RoomNotFoundException('The room was not found.');
         $day = CalendarDay::range($date, $this->timeZone);
-        $earliestStart = self::nextWholeMinute($this->clock->now());
+        $now = $this->clock->now();
+        $earliestStart = self::nextWholeMinute($now);
         $windowStart = max($day->start, $earliestStart);
 
-        if (!$room->isActive || $windowStart >= $day->end) {
+        // On such a day no booking can start.
+        $isTooFarAhead = $windowStart > BookingPolicy::latestStart($now);
+
+        if (!$room->isActive || $windowStart >= $day->end || $isTooFarAhead) {
             return new Availability($room, []);
         }
 

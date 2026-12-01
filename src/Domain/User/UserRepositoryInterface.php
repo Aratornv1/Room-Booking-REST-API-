@@ -16,11 +16,9 @@ interface UserRepositoryInterface
     public function findByEmail(string $email): ?User;
 
     /**
-     * Creates a user with the "user" role.
-     *
      * @throws EmailTakenException
      */
-    public function create(string $name, string $email, string $passwordHash): User;
+    public function create(string $name, string $email, string $passwordHash, Role $role): User;
 
     public function updatePasswordHash(int $id, string $passwordHash): void;
 }

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Roombook\Factory\Controller;
 
 use Roombook\Domain\User\UserRepositoryInterface;
+use Roombook\Http\ClientAddressResolver;
 use Roombook\Http\Controller\AuthController;
 use Roombook\Infrastructure\Database\Connection;
 use Roombook\Infrastructure\Database\PdoLoginThrottleRepository;
@@ -25,6 +26,7 @@ final class AuthControllerFactory
         UserRepositoryInterface $users,
         SessionInterface $session,
         ClockInterface $clock,
+        ClientAddressResolver $clientAddresses,
     ): AuthController {
         $passwords = new PasswordHasher();
 
@@ -39,6 +41,7 @@ final class AuthControllerFactory
             new RegisterValidator(),
             new LoginValidator(),
             new UserPresenter(),
+            $clientAddresses,
         );
     }
 }

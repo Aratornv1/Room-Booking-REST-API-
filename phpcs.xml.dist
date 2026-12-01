@@ -4,7 +4,9 @@
     <arg value="p"/>
     <rule ref="PSR12"/>
     <file>bin/complete-bookings</file>
+    <file>bin/create-admin</file>
     <file>bin/migrate</file>
+    <file>bin/prune-login-throttles</file>
     <file>public</file>
     <file>src</file>
     <file>tests</file>

@@ -1,4 +1,8 @@
-# Marks finished bookings as completed every 5 minutes.
-# Install it with "crontab -e" for the application user. Replace /path/to/roombook.
+# Install these lines with "crontab -e" for the application user. Replace /path/to/roombook.
 # Keep the quotes: they are needed if the path contains spaces.
+
+# Marks finished bookings as completed every 5 minutes.
 */5 * * * * "/path/to/roombook/bin/complete-bookings" > /dev/null
+
+# Deletes login counters whose 15-minute window has ended, every hour.
+17 * * * * "/path/to/roombook/bin/prune-login-throttles" > /dev/null

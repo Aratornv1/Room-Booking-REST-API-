@@ -15,4 +15,11 @@ interface LoginThrottleRepositoryInterface
     public function recordAttempt(string $keyHash, DateTimeImmutable $now, DateTimeImmutable $cutoff): ThrottleState;
 
     public function reset(string $keyHash): void;
+
+    /**
+     * Deletes the windows that started at or before the cutoff.
+     *
+     * @return int The number of deleted rows
+     */
+    public function deleteExpired(DateTimeImmutable $cutoff): int;
 }

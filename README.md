@@ -8,7 +8,7 @@ Two users must never be able to book the same room for overlapping time, even if
 
 ## Features
 
-- Registration, login and logout with session authentication and CSRF protection
+- Accounts created by admins, login and logout with session authentication and CSRF protection
 - Login rate limiting
 - Roles: guest, user and admin
 - Room management and room availability
@@ -63,6 +63,18 @@ Both commands are safe to run again. The migrations enable the `btree_gist` exte
 
 Seed data works only when `APP_ENV` is `dev` or `test`. It creates the users `admin@example.com` (admin), `alice@example.com` and `bob@example.com`, all with the password `roombook-dev-password`. Sample bookings are dated relative to the day of the first seeding. Never load this data in production.
 
+### First Admin
+
+Only an admin can create accounts, so create the first admin on the server:
+
+```bash
+bin/create-admin admin@company.example "Admin Name"
+# Password:
+# Created the admin admin@company.example.
+```
+
+The password is read from standard input, never from an argument, so it does not appear in the shell history or in the process list. On Windows, the typed password is visible. The script also works in production. It does not change an existing account.
+
 To change the schema, add a new file `database/migrations/NNNN_description.sql`. Do not edit applied files, and do not use `BEGIN` or `COMMIT` in them.
 
 ## Database Schema
@@ -95,7 +107,7 @@ Requests with a body are JSON objects with `Content-Type: application/json`. Eve
 | Method and path | Access | Success | Errors |
 |---|---|---|---|
 | `GET /api/csrf-token` | anyone | 200 | |
-| `POST /api/register` | guest | 201 | 400, 403, 409, 413, 415, 422 |
+| `POST /api/register` | admin | 201 | 400, 401, 403, 409, 413, 415, 422 |
 | `POST /api/login` | guest | 200 | 400, 401, 403, 413, 415, 422, 429 |
 | `POST /api/logout` | authenticated | 204 | 401, 403 |
 | `GET /api/rooms` | authenticated | 200 | 401, 422 |
@@ -118,21 +130,21 @@ Any endpoint can also return `500`. Unknown routes return `404`, and a wrong met
 curl -c cookies.txt -b cookies.txt http://localhost:8000/api/csrf-token
 # {"data":{"csrf_token":"<token>"}}
 
-# 2. Register. The response status is 201.
-curl -c cookies.txt -b cookies.txt http://localhost:8000/api/register \
+# 2. Log in as an admin, here the one from the seed data. The session ID and the token change.
+curl -c cookies.txt -b cookies.txt http://localhost:8000/api/login \
   -H 'Content-Type: application/json' -H 'X-CSRF-Token: <token>' \
+  -d '{"email":"admin@example.com","password":"roombook-dev-password"}'
+# {"data":{"user":{"id":1,"name":"<name>","role":"admin"},"csrf_token":"<admin token>"}}
+
+# 3. Create an account. The response status is 201, and the admin stays logged in.
+curl -c cookies.txt -b cookies.txt http://localhost:8000/api/register \
+  -H 'Content-Type: application/json' -H 'X-CSRF-Token: <admin token>' \
   -d '{"name":"Carol","email":"carol@example.com","password":"correct horse battery"}'
 # {"data":{"id":4,"name":"Carol","email":"carol@example.com","role":"user"}}
 
-# 3. Log in. The session ID and the token change.
-curl -c cookies.txt -b cookies.txt http://localhost:8000/api/login \
-  -H 'Content-Type: application/json' -H 'X-CSRF-Token: <token>' \
-  -d '{"email":"carol@example.com","password":"correct horse battery"}'
-# {"data":{"user":{"id":4,"name":"Carol","role":"user"},"csrf_token":"<new token>"}}
-
-# 4. Log out with the new token. The response status is 204.
+# 4. Log out. The response status is 204.
 curl -c cookies.txt -b cookies.txt -X POST http://localhost:8000/api/logout \
-  -H 'X-CSRF-Token: <new token>'
+  -H 'X-CSRF-Token: <admin token>'
 ```
 
 `cookies.txt` contains a session ID. Delete it after use.
@@ -143,7 +155,9 @@ Errors have one format:
 {"error":{"code":"csrf_token_invalid","message":"The CSRF token is missing or invalid.","details":{}}}
 ```
 
-Registration rules: a name of 1 to 100 characters, a valid email of at most 254 characters, and a password of at least 10 characters and at most 72 bytes. Other fields, such as `role`, are rejected.
+Account rules: a name of 1 to 100 characters, a valid email of at most 254 characters, and a password of at least 10 characters and at most 72 bytes. Other fields, such as `role`, are rejected. An account created through the API always has the role `user`. There is no endpoint to change a password yet, so the admin knows the password that they set.
+
+All dates in requests must be in the years 2000 to 2100. The dates in the examples below are illustrations: a real booking must start within 90 days.
 
 ### Rooms
 
@@ -204,7 +218,8 @@ Another user's booking gives `404`, the same as a missing one:
 Rules:
 
 - Times need a time zone, whole minutes and `Z` or an offset. They are stored and returned in UTC.
-- A booking lasts from 15 minutes to 4 hours and starts in the future.
+- A booking lasts from 15 minutes to 4 hours.
+- A booking starts in the future, at most 90 days from now.
 - Bookings of one room do not overlap. 10:00-11:00 and 11:00-12:00 are allowed.
 - **The owner counts as an attendee.** `attendees` lists only the guests, by email, and must not include the owner. The owner and guests together fit into the room capacity.
 - A user, also an admin, can have at most 3 future active bookings. A meeting in progress does not count.
@@ -220,7 +235,7 @@ Error codes: `booking_overlap`, `booking_limit_reached`, `room_disabled`, `booki
 {"data":{"room_id":1,"date":"2030-12-01","timezone":"UTC","is_active":true,"free_slots":[{"starts_at":"2030-12-01T00:00:00Z","ends_at":"2030-12-01T10:00:00Z"},{"starts_at":"2030-12-01T11:00:00Z","ends_at":"2030-12-02T00:00:00Z"}]}}
 ```
 
-`date` is a day in `APP_TIMEZONE` (default `UTC`). Rooms are open around the clock. Past time and gaps shorter than 15 minutes are left out. A disabled room has no free slots. The result does not reserve time.
+`date` is a day in `APP_TIMEZONE` (default `UTC`). Rooms are open around the clock. Past time and gaps shorter than 15 minutes are left out. A disabled room has no free slots. A day that starts more than 90 days from now has none either. On the last day within that limit, a free slot can reach past it, but a booking cannot start there. The result does not reserve time.
 
 ### Statistics
 
@@ -266,6 +281,10 @@ Deadlocks and serialization failures are retried up to 3 times. A lock wait long
 | New session ID after login | Prevents session fixation |
 | Sessions end after 30 idle minutes or 8 hours | Limits the use of a stolen session |
 | CSRF token on every request that changes data, also login | Other sites cannot act for the user |
+| Only an admin creates accounts | One person cannot pass the booking limit with many accounts |
+| `X-Forwarded-For` is read only from the proxies in `TRUSTED_PROXIES` | A client cannot choose the address that the login limit counts |
+| A blocked address adds no new login counters, and a scheduled task deletes old ones | Slows the growth of the counter table |
+| Rate limits in the web server | Slows attempts to fill the disk with session files |
 | 5 login attempts per email and IP, 20 per IP, in 15 minutes; successful logins count toward the IP limit | Slows password guessing, also with parallel requests |
 | Unknown fields are rejected | A client cannot set protected values |
 | Roles are checked on the server, and the user is loaded on each request | A client cannot grant itself permissions, and role changes apply at once |
@@ -276,9 +295,25 @@ Deadlocks and serialization failures are retried up to 3 times. A lock wait long
 | Secrets come from environment variables; `.env` is not committed | Passwords stay out of the repository |
 | Logs never contain request bodies, headers, passwords, tokens or session IDs | A leaked log does not give access to accounts |
 
-Registration does show that an email is taken. Hiding this would need email verification.
+## Deployment
 
-## Scheduled Task
+### Reverse Proxy
+
+The login limit counts attempts per client address. If a reverse proxy sends requests to PHP over HTTP, every request has the address of the proxy, so all users share one limit. Name the proxy in `.env`:
+
+```ini
+TRUSTED_PROXIES=10.0.0.10
+```
+
+The value is a list of IP addresses separated by commas; ranges are not supported. Only a request from one of these addresses may name the client in `X-Forwarded-For`. The application takes the last address in the header that is not a trusted proxy, because a client can put any text before it. The proxy must add the header, in nginx with `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`.
+
+Keep the value empty if nginx runs PHP through FastCGI, because PHP then gets the address of the client. If nginx itself is behind another proxy, you can instead set the address in nginx with `set_real_ip_from` and `real_ip_header`, and also keep the value empty.
+
+### Rate Limits
+
+A request without a valid session can create a session file: `GET /api/csrf-token` without a cookie, and every route that reads the session with an unknown cookie. PHP deletes session files that were not used for 8 hours, but many requests in a shorter time can fill the disk. The application does not limit these requests, so limit them in the web server. [deploy/nginx.conf.example](deploy/nginx.conf.example) allows 10 requests per second from one address, and 20 per minute to the token endpoint, each with a short burst. A rejected request gets status 429 from nginx, without the JSON error format. A limit per address does not stop an attacker who uses many addresses.
+
+## Scheduled Tasks
 
 `bin/complete-bookings` marks active bookings that have ended as `completed`. It is safe to run repeatedly:
 
@@ -287,9 +322,16 @@ bin/complete-bookings
 # Completed bookings: 2
 ```
 
-Run it every 5 minutes with cron. Open `crontab -e` as the application user and add the line from [deploy/crontab.example](deploy/crontab.example) with the real path. The script reads `.env` from the project directory, so it works with the empty environment of cron. It exits with code 1 on failure and writes the error to standard error.
+Run it every 5 minutes. A finished booking can stay `active` for a few minutes. This does not affect new bookings or the limit, which look only at future times.
 
-A finished booking can stay `active` for a few minutes. This does not affect new bookings or the limit, which look only at future times.
+`bin/prune-login-throttles` deletes the login counters whose 15-minute window has ended. Run it every hour:
+
+```bash
+bin/prune-login-throttles
+# Deleted login counters: 12
+```
+
+For cron, open `crontab -e` as the application user and add the lines from [deploy/crontab.example](deploy/crontab.example) with the real path. The scripts read `.env` from the project directory, so they work with the empty environment of cron. They exit with code 1 on failure and write the error to standard error.
 
 ## Logging
 
@@ -340,7 +382,7 @@ src/         Domain, Services (logic, validation, rendering), Infrastructure and
              Factory wires them together
 database/    SQL migrations, seed data and the query plan script
 bin/         Command-line scripts
-deploy/      Cron example
+deploy/      Cron and nginx examples
 tests/       Unit and integration tests
 docs/        Design, debugging, query plans and Xdebug notes
 ```

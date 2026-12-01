@@ -22,17 +22,17 @@ final class ReportApiTest extends BookingApiTestCase
         $user->request('POST', '/api/bookings', self::booking('12:00', '13:00'));
         $user->request('DELETE', '/api/bookings/2');
 
-        $response = $user->request('GET', '/api/rooms/1/availability?date=2099-01-01');
+        $response = $user->request('GET', '/api/rooms/1/availability?date=' . self::day());
 
         self::assertSame(200, $response->status, $response->body . $this->serverLog());
         self::assertSame([
             'room_id' => 1,
-            'date' => '2099-01-01',
+            'date' => self::day(),
             'timezone' => 'UTC',
             'is_active' => true,
             'free_slots' => [
-                ['starts_at' => '2099-01-01T00:00:00Z', 'ends_at' => '2099-01-01T10:00:00Z'],
-                ['starts_at' => '2099-01-01T11:00:00Z', 'ends_at' => '2099-01-02T00:00:00Z'],
+                ['starts_at' => self::day() . 'T00:00:00Z', 'ends_at' => self::day() . 'T10:00:00Z'],
+                ['starts_at' => self::day() . 'T11:00:00Z', 'ends_at' => self::day(1) . 'T00:00:00Z'],
             ],
         ], $response->json()['data']);
     }
@@ -43,12 +43,25 @@ final class ReportApiTest extends BookingApiTestCase
 
         $past = $user->request('GET', '/api/rooms/1/availability?date=2000-01-01')->json();
         $this->pdo->exec('UPDATE rooms SET is_active = FALSE');
-        $disabled = $user->request('GET', '/api/rooms/1/availability?date=2099-01-01')->json();
+        $disabled = $user->request('GET', '/api/rooms/1/availability?date=' . self::day())->json();
 
         self::assertIsArray($past['data']);
         self::assertIsArray($disabled['data']);
         self::assertSame([], $past['data']['free_slots']);
         self::assertSame([], $disabled['data']['free_slots']);
+    }
+
+    public function testADayBeyondTheBookingHorizonHasNoFreeTime(): void
+    {
+        $user = $this->loggedInAs(Role::User);
+
+        $inside = $user->request('GET', '/api/rooms/1/availability?date=' . self::dayFromToday(89))->json();
+        $beyond = $user->request('GET', '/api/rooms/1/availability?date=' . self::dayFromToday(92))->json();
+
+        self::assertIsArray($inside['data']);
+        self::assertIsArray($beyond['data']);
+        self::assertNotSame([], $inside['data']['free_slots']);
+        self::assertSame([], $beyond['data']['free_slots']);
     }
 
     #[DataProvider('invalidDates')]
@@ -68,12 +81,14 @@ final class ReportApiTest extends BookingApiTestCase
         yield 'impossible' => ['?date=2099-02-30'];
         yield 'other format' => ['?date=01.01.2099'];
         yield 'array' => ['?date[]=2099-01-01'];
+        yield 'year before the range' => ['?date=0001-01-01'];
+        yield 'year after the range' => ['?date=9999-12-31'];
     }
 
     public function testAvailabilityNeedsALoginAndAnExistingRoom(): void
     {
-        $guest = $this->client()->request('GET', '/api/rooms/1/availability?date=2099-01-01');
-        $missing = $this->loggedInAs(Role::User)->request('GET', '/api/rooms/9/availability?date=2099-01-01');
+        $guest = $this->client()->request('GET', '/api/rooms/1/availability?date=' . self::day());
+        $missing = $this->loggedInAs(Role::User)->request('GET', '/api/rooms/9/availability?date=' . self::day());
 
         self::assertSame([401, 404], [$guest->status, $missing->status]);
     }
@@ -147,6 +162,9 @@ final class ReportApiTest extends BookingApiTestCase
         yield 'no time zone' => ['from=2030-01-01T00:00:00&to=2030-02-01T00:00:00Z'];
         yield 'empty period' => ['from=2030-01-01T00:00:00Z&to=2030-01-01T00:00:00Z'];
         yield 'too long' => ['from=2030-01-01T00:00:00Z&to=2031-01-02T00:01:00Z'];
+        // PostgreSQL has no year zero, which this start is in UTC.
+        yield 'year zero in UTC' => ['from=0001-01-01T00:00:00%2B02:00&to=0001-02-01T00:00:00Z'];
+        yield 'year 10000 in UTC' => ['from=9999-12-01T00:00:00Z&to=9999-12-31T23:00:00-05:00'];
     }
 
     public function testTheScheduleNeedsALogin(): void
