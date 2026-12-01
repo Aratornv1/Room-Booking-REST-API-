@@ -88,10 +88,12 @@ final class ReportApiTest extends BookingApiTestCase
         // These end or start exactly at an edge of the period, so they are outside it.
         $this->insertBooking(1, '2029-12-31T20:00:00Z', '2029-12-31T21:00:00Z');
         $this->insertBooking(1, '2030-01-02T00:00:00Z', '2030-01-02T01:00:00Z');
-        $this->insertBooking(1, '2030-01-01T12:00:00Z', '2030-01-01T13:00:00Z');
+        // One user can have only 3 future active bookings, so this one is cancelled in the insert.
         $this->pdo->exec(
-            "UPDATE bookings SET status = 'cancelled', cancelled_at = now(), cancelled_by = 1
-             WHERE starts_at = '2030-01-01T12:00:00Z'",
+            "INSERT INTO bookings
+                 (room_id, user_id, title, starts_at, ends_at, status, cancelled_at, cancelled_by)
+             VALUES (1, 1, 'Cancelled', '2030-01-01T12:00:00Z', '2030-01-01T13:00:00Z',
+                     'cancelled', now(), 1)",
         );
 
         $response = $admin->request(

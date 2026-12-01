@@ -18,6 +18,8 @@ interface TransactionManagerInterface
      *
      * @param Closure(): T $operation
      *
+     * @param-immediately-invoked-callable $operation
+     *
      * @return T
      *
      * @throws TemporarilyUnavailableException

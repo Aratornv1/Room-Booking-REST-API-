@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Roombook\Domain\Booking;
 
 use DateTimeImmutable;
+use Roombook\Domain\Booking\Exception\BookingLimitReachedException;
 use Roombook\Domain\Booking\Exception\BookingOverlapException;
 
 interface BookingRepositoryInterface
@@ -19,6 +20,7 @@ interface BookingRepositoryInterface
      * @return int The ID of the booking
      *
      * @throws BookingOverlapException
+     * @throws BookingLimitReachedException
      */
     public function create(int $roomId, int $ownerId, string $title, TimeSlot $slot, array $attendees): int;
 

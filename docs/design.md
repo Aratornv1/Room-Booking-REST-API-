@@ -127,6 +127,8 @@ CREATE TABLE login_throttles (
 );
 ```
 
+The trigger `bookings_future_limit` is added by a later migration and is described in section 5.3.
+
 The migration runner also owns `schema_migrations (version VARCHAR(255) PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL)`.
 
 ### 3.2 Indexes
@@ -243,7 +245,7 @@ Any endpoint can also return `500`. The common routing, body and CSRF errors fro
 | `POST /api/logout` | authenticated | 204 | 401 |
 | `GET /api/rooms` | authenticated | 200 | 401, 422 |
 | `POST /api/rooms` | admin | 201 + `Location` | 401, 403, 409 `room_name_taken`, 422 |
-| `PATCH /api/rooms/{id}` | admin | 200 | 401, 403, 404, 409 `room_name_taken`, 422 |
+| `PATCH /api/rooms/{id}` | admin | 200 | 401, 403, 404, 409 `room_name_taken`, 422, 503 |
 | `GET /api/rooms/{id}/availability?date=` | authenticated | 200 | 401, 404, 422 |
 | `POST /api/bookings` | authenticated | 201 + `Location` | 401, 404 `room_not_found`, 409 `booking_overlap` / `booking_limit_reached` / `room_disabled`, 422, 503 |
 | `GET /api/bookings` | authenticated | 200 | 401, 422 |
@@ -423,11 +425,18 @@ Any failure rolls back the whole transaction.
 - **Why `FOR NO KEY UPDATE`:** it blocks other holders of the same lock but not the `FOR KEY SHARE` locks that foreign key checks take.
 - **Why lock the room:** an admin `PATCH` of the room must wait, so capacity and `is_active` cannot change between the check and the commit. The lock also makes bookings of one room run one after another, which prevents the deadlocks described in section 5.4. Bookings of different rooms stay parallel.
 - **The room lock is not the overlap protection.** The exclusion constraint is, also for code that does not take the lock.
-- **Lock order:** user first, then room. A room update locks only the room.
+- **Lock order:** user first, then room. A room update locks only the room. It runs in the same kind of transaction as a booking, so section 5.4 applies to it too.
 
 A "future active booking" is one with `status = 'active'` and `starts_at > now`. A meeting in progress does not count. The limit applies to admins too.
 
 **Rule for new code:** every operation that can increase a user's number of future active bookings must take the same user lock. Today only booking creation can do that.
+
+**Safety net in the database:** the trigger `bookings_future_limit` keeps the limit for writers that skip the application. It runs before a row becomes an active booking or an active booking changes its owner or start. For a future start, it takes the same user lock, counts the other future active bookings and rejects the fourth with SQLSTATE `23514`. The application still checks first, so the repository maps this error only as a fallback to `409 booking_limit_reached`.
+
+- The trigger compares with the database clock, not with the application clock.
+- Its count needs `READ COMMITTED`. In `REPEATABLE READ`, a writer that waited for the lock could still count old data.
+- A bulk load of data over the limit must disable the trigger, as `database/explain/explain.sql` does.
+- The migration does not check existing rows.
 
 ### 5.4 Deadlocks and timeouts
 
@@ -450,8 +459,11 @@ The retry stays as a safety net. The application runs the **whole** transaction 
 
 - Send real HTTP requests in parallel with `curl_multi`. Each request goes to its own server process. `PHP_CLI_SERVER_WORKERS` is not enough, because one worker of the built-in server can accept two connections and handle them one after another.
 - **Use different sessions**, also for requests of the same user. PHP's file session handler locks the session, so requests that share a session run one after another.
-- To force the race, a separate test connection locks the room row with `FOR UPDATE`, the test sends both requests, waits until `pg_stat_activity` shows both as waiting for a lock, and releases the lock. For the limit test, the test connection locks the user row instead, and the requests use **different rooms**, so only the user lock can protect the limit.
-- Each protection was removed once on purpose to check that a test then fails.
+- To force the race, a separate test connection locks the room row with `FOR UPDATE`, the test sends both requests, waits until `pg_stat_activity` shows both as waiting for a lock, and releases the lock. For the limit test, the test connection locks the user row instead, and the requests use **different rooms**, so only the user lock, in the application or in the trigger, can protect the limit.
+- Where the order matters, the test starts the second request only when the first one waits, so they queue in a known order.
+- Each protection was removed once on purpose to check that a test then fails. Since the trigger was added, the HTTP limit test also passes without the lock in the application. Separate database tests cover the lock in the trigger.
+- Room update tests: a booking that waits for a disabling update gets `409 room_disabled`; a disabling update that waits for a booking keeps that booking; an update that waits too long gets `503`.
+- Cancellation test: two simultaneous cancellations give one `204` and one `409 booking_not_cancellable`.
 - Overlap test: exactly one `201`, one `409 booking_overlap`, and one row.
 - Limit test: a user with 2 future bookings sends two requests; exactly one `201`, one `409 booking_limit_reached`, and 3 rows.
 - A further test repeats an uncontrolled race of 4 requests 15 times.
