@@ -1,9 +1,15 @@
+includes:
+    - vendor/larastan/larastan/extension.neon
+
 parameters:
     level: max
     phpVersion: 80500
     paths:
-        - bin/complete-bookings
-        - bin/migrate
+        - app
+        - bootstrap/app.php
+        - bootstrap/providers.php
+        - config
+        - database
         - public
-        - src
+        - routes
         - tests

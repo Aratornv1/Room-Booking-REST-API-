@@ -2,17 +2,14 @@
 
 declare(strict_types=1);
 
-namespace Roombook\Tests\Integration\Database;
+namespace Tests\Integration\Database;
 
+use App\Domain\Booking\Exception\BookingLimitReachedException;
+use App\Domain\Booking\TimeSlot;
+use App\Repositories\EloquentBookingRepository;
 use DateTimeImmutable;
 use PDOException;
-use Roombook\Domain\Booking\Exception\BookingLimitReachedException;
-use Roombook\Domain\Booking\TimeSlot;
-use Roombook\Infrastructure\Config\DatabaseConfig;
-use Roombook\Infrastructure\Database\Connection;
-use Roombook\Infrastructure\Database\ConnectionFactory;
-use Roombook\Infrastructure\Database\PdoBookingRepository;
-use Roombook\Tests\Integration\DatabaseTestCase;
+use Tests\Integration\DatabaseTestCase;
 
 /**
  * Checks the trigger that keeps the booking limit for writers that skip the application.
@@ -62,8 +59,8 @@ final class BookingLimitTest extends DatabaseTestCase
         $this->insertBookings(4);
         $this->insertBooking(2, 5);
 
-        self::assertSame(3, $this->rowCount("bookings WHERE user_id = 1 AND status = 'active'
-            AND starts_at > now()"));
+        self::assertSame(3, $this->rowCount('bookings WHERE user_id = 1 AND ' . self::ACTIVE
+            . ' AND starts_at > now()'));
         self::assertSame(6, $this->rowCount('bookings'));
     }
 
@@ -77,8 +74,7 @@ final class BookingLimitTest extends DatabaseTestCase
         $this->expectExceptionMessage('bookings_future_limit');
 
         $this->pdo->exec(
-            "UPDATE bookings SET status = 'active', cancelled_at = NULL, cancelled_by = NULL
-             WHERE status = 'cancelled'",
+            'UPDATE bookings SET cancelled_at = NULL, cancelled_by = NULL WHERE cancelled_at IS NOT NULL',
         );
     }
 
@@ -88,7 +84,7 @@ final class BookingLimitTest extends DatabaseTestCase
         $this->pdo->beginTransaction();
         $this->insertBookings(3);
 
-        $other = ConnectionFactory::create(DatabaseConfig::fromEnv(self::testEnv()));
+        $other = self::newPdo();
         $other->exec("SET lock_timeout = '500ms'");
 
         try {
@@ -108,7 +104,7 @@ final class BookingLimitTest extends DatabaseTestCase
     public function testTheRepositoryReportsTheErrorOfTheTrigger(): void
     {
         $this->insertBookings(1, 2, 3);
-        $repository = new PdoBookingRepository(new Connection(fn () => $this->pdo));
+        $repository = $this->app->make(EloquentBookingRepository::class);
         $slot = new TimeSlot(
             new DateTimeImmutable('2098-01-04T10:00:00Z'),
             new DateTimeImmutable('2098-01-04T11:00:00Z'),
@@ -144,8 +140,7 @@ final class BookingLimitTest extends DatabaseTestCase
     {
         $this->pdo
             ->prepare(
-                "UPDATE bookings SET status = 'cancelled', cancelled_at = now(), cancelled_by = 1
-                 WHERE starts_at = :starts_at",
+                'UPDATE bookings SET cancelled_at = now(), cancelled_by = 1 WHERE starts_at = :starts_at',
             )
             ->execute(['starts_at' => sprintf('2098-01-%02dT10:00:00Z', $day)]);
     }

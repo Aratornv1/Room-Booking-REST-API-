@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-namespace Roombook\Tests\Unit\Services;
+namespace Tests\Unit\Services;
 
+use App\Support\DateTimeParser;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use Roombook\Services\Validation\DateTimeParser;
 
 final class DateTimeParserTest extends TestCase
 {
@@ -25,6 +25,8 @@ final class DateTimeParserTest extends TestCase
         yield 'positive offset' => ['2030-01-01T01:30:00+02:00', '2029-12-31T23:30:00+00:00'];
         yield 'negative offset' => ['2030-01-01T10:00:00-05:30', '2030-01-01T15:30:00+00:00'];
         yield 'leap day' => ['2028-02-29T10:00:00Z', '2028-02-29T10:00:00+00:00'];
+        yield 'first accepted year' => ['2000-01-01T00:00:00+02:00', '1999-12-31T22:00:00+00:00'];
+        yield 'last accepted year' => ['2100-12-31T23:00:00-05:00', '2101-01-01T04:00:00+00:00'];
     }
 
     #[DataProvider('rejectedValues')]
@@ -50,5 +52,9 @@ final class DateTimeParserTest extends TestCase
         yield 'space instead of T' => ['2030-01-01 10:00:00Z'];
         yield 'relative text' => ['tomorrow'];
         yield 'trailing newline' => ["2030-01-01T10:00:00Z\n"];
+        yield 'year before the range' => ['1999-12-31T10:00:00Z'];
+        yield 'year after the range' => ['2101-01-01T10:00:00Z'];
+        yield 'year zero in UTC' => ['0001-01-01T00:00:00+02:00'];
+        yield 'year 10000 in UTC' => ['9999-12-31T23:00:00-05:00'];
     }
 }

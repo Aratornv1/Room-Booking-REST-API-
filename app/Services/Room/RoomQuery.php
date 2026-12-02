@@ -1,0 +1,20 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services\Room;
+
+final readonly class RoomQuery
+{
+    public function __construct(
+        public int $minCapacity,
+        public int $page,
+        public int $perPage,
+    ) {
+    }
+
+    public function offset(): int
+    {
+        return ($this->page - 1) * $this->perPage;
+    }
+}

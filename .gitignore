@@ -6,7 +6,8 @@
 # Dependencies
 /vendor/
 
-# Runtime files
+# Runtime files. The folders in storage/ and bootstrap/cache/ have their own .gitignore.
+# /var/ has the files of the version without Laravel.
 /var/
 *.log
 

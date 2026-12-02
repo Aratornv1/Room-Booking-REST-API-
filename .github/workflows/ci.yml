@@ -39,11 +39,11 @@ jobs:
           --health-retries 10
 
     env:
-      APP_ENV: test
+      APP_ENV: testing
       DB_HOST: 127.0.0.1
       DB_PORT: '5432'
-      DB_NAME: roombook_test
-      DB_USER: roombook
+      DB_DATABASE: roombook_test
+      DB_USERNAME: roombook
       DB_PASSWORD: ci-only-password
 
     steps:

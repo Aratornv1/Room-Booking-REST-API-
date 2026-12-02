@@ -2,26 +2,31 @@
 
 declare(strict_types=1);
 
-namespace Roombook\Tests\Integration\Database;
+namespace Tests\Integration\Database;
 
+use Illuminate\Support\Facades\Artisan;
 use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Roombook\Infrastructure\Database\Seeder;
-use Roombook\Tests\Integration\DatabaseTestCase;
+use Tests\Integration\DatabaseTestCase;
 
 final class SchemaTest extends DatabaseTestCase
 {
     public function testMigrationsAreAppliedOnlyOnce(): void
     {
-        self::assertSame([], $this->migrator()->migrate());
-        self::assertSame(count($this->migrator()->files()), $this->rowCount('schema_migrations'));
+        $applied = $this->rowCount('migrations');
+
+        self::assertSame(0, Artisan::call('migrate', ['--force' => true]));
+        // output() empties the buffer, so it is read only once.
+        self::assertStringContainsString('Nothing to migrate', Artisan::output());
+        self::assertSame($applied, $this->rowCount('migrations'));
+        self::assertSame(count(glob(self::ROOT . '/database/migrations/*.php') ?: []), $applied);
     }
 
     public function testSeedCanBeLoadedTwice(): void
     {
-        $seeder = new Seeder($this->pdo, self::ROOT . '/database/seeds/dev.sql');
-        $seeder->seed();
-        $seeder->seed();
+        foreach (['first run', 'second run'] as $run) {
+            self::assertSame(0, Artisan::call('db:seed', ['--force' => true]), $run . ': ' . Artisan::output());
+        }
 
         self::assertSame(3, $this->rowCount('users'));
         self::assertSame(4, $this->rowCount('rooms'));
@@ -67,7 +72,7 @@ final class SchemaTest extends DatabaseTestCase
     {
         $this->createUserAndRoom();
         $this->insertBooking('10:00', '11:00');
-        $this->pdo->exec("UPDATE bookings SET status = 'cancelled', cancelled_at = now(), cancelled_by = 1");
+        $this->pdo->exec('UPDATE bookings SET cancelled_at = now(), cancelled_by = 1');
         $this->insertBooking('10:00', '11:00');
 
         self::assertSame(2, $this->rowCount('bookings'));
@@ -110,7 +115,44 @@ final class SchemaTest extends DatabaseTestCase
         $this->expectException(PDOException::class);
         $this->expectExceptionMessage('bookings_cancellation');
 
-        $this->pdo->exec("UPDATE bookings SET status = 'cancelled'");
+        $this->pdo->exec('UPDATE bookings SET cancelled_at = now()');
+    }
+
+    public function testABookingCannotBeBothCancelledAndCompleted(): void
+    {
+        $this->createUserAndRoom();
+        $this->insertBooking('10:00', '11:00');
+
+        $this->expectException(PDOException::class);
+        $this->expectExceptionMessage('bookings_one_final_state');
+
+        $this->pdo->exec('UPDATE bookings SET cancelled_at = now(), cancelled_by = 1, completed_at = now()');
+    }
+
+    #[DataProvider('impossiblePaymentStates')]
+    public function testAnImpossiblePaymentStateIsRejected(string $changes, string $constraint): void
+    {
+        $this->createUserAndRoom();
+        $this->insertBooking('10:00', '11:00');
+
+        $this->expectException(PDOException::class);
+        $this->expectExceptionMessage($constraint);
+
+        $this->pdo->exec('UPDATE bookings SET ' . $changes);
+    }
+
+    /**
+     * @return iterable<string, array{string, string}>
+     */
+    public static function impossiblePaymentStates(): iterable
+    {
+        yield 'a free booking that waits for a payment' => ['activated_at = NULL', 'bookings_activation'];
+        yield 'an amount without a payment key' => ['amount_cents = 100', 'bookings_payment_key'];
+        yield 'a failed payment of an active booking' => ['payment_failed_at = now()', 'bookings_payment_failure'];
+        yield 'a refund without a cancellation' => [
+            "amount_cents = 100, payment_key = 'key', refunded_at = now()",
+            'bookings_refund',
+        ];
     }
 
     private function createUserAndRoom(): void

@@ -2,13 +2,11 @@
 
 declare(strict_types=1);
 
-namespace Roombook\Tests\Integration\Api;
+namespace Tests\Integration\Api;
 
+use App\Domain\User\Role;
 use CurlHandle;
 use PDO;
-use Roombook\Domain\User\Role;
-use Roombook\Infrastructure\Config\DatabaseConfig;
-use Roombook\Infrastructure\Database\ConnectionFactory;
 
 /**
  * Sends real simultaneous requests. Every request goes to its own server process and uses its
@@ -31,6 +29,7 @@ final class BookingConcurrencyTest extends BookingApiTestCase
         }
 
         $this->locker = null;
+        parent::tearDown();
     }
 
     public function testSimultaneousOverlappingRequestsCreateOneBooking(): void
@@ -46,6 +45,22 @@ final class BookingConcurrencyTest extends BookingApiTestCase
         self::assertSame([201, 409], self::statuses($responses), $this->serverLog());
         self::assertSame('booking_overlap', self::conflict($responses));
         self::assertSame(1, $this->rowCount('bookings'));
+    }
+
+    public function testOnlyTheWinnerOfARaceForAPaidRoomIsCharged(): void
+    {
+        $this->pdo->exec('UPDATE rooms SET price_per_hour_cents = 1000');
+        $this->clearPaymentRecords();
+        $clients = [$this->loggedInAs(Role::User), $this->loggedInAs(Role::User)];
+        $body = self::booking(changes: ['payment_token' => 'tok_success']);
+
+        $responses = $this->raceBehindALock('SELECT 1 FROM rooms WHERE id = 1 FOR UPDATE', [
+            self::create($clients[0], $body),
+            self::create($clients[1], $body),
+        ]);
+
+        self::assertSame([201, 409], self::statuses($responses), $this->serverLog());
+        self::assertSame([['charge', 'succeeded', 1000]], $this->payments());
     }
 
     public function testTheLimitHoldsForSimultaneousRequestsOfOneUser(): void
@@ -115,7 +130,7 @@ final class BookingConcurrencyTest extends BookingApiTestCase
 
         [$booking, $update] = $responses;
         self::assertSame([201, 200], [$booking->status, $update->status], $this->serverLog());
-        self::assertSame(1, $this->rowCount("bookings WHERE status = 'active'"));
+        self::assertSame(1, $this->rowCount('bookings WHERE ' . self::ACTIVE));
         self::assertSame(1, $this->rowCount('rooms WHERE NOT is_active'));
     }
 
@@ -136,7 +151,7 @@ final class BookingConcurrencyTest extends BookingApiTestCase
         self::assertSame('booking_not_cancellable', self::conflict($responses));
         // The data must name the user whose request succeeded.
         $winner = $responses[0]->status === 204 ? 1 : 2;
-        self::assertSame(1, $this->rowCount("bookings WHERE status = 'cancelled' AND cancelled_by = $winner"));
+        self::assertSame(1, $this->rowCount("bookings WHERE cancelled_at IS NOT NULL AND cancelled_by = $winner"));
     }
 
     public function testALockTimeoutOfARoomUpdateGivesServiceUnavailable(): void
@@ -269,7 +284,7 @@ final class BookingConcurrencyTest extends BookingApiTestCase
 
     private function secondConnection(): PDO
     {
-        return $this->locker = ConnectionFactory::create(DatabaseConfig::fromEnv(self::testEnv()));
+        return $this->locker = self::newPdo();
     }
 
     private function waitingForALock(): int

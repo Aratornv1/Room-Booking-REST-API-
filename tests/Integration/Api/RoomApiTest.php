@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-namespace Roombook\Tests\Integration\Api;
+namespace Tests\Integration\Api;
 
+use App\Domain\User\Role;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Roombook\Domain\User\Role;
 
 final class RoomApiTest extends ApiTestCase
 {
@@ -16,7 +16,7 @@ final class RoomApiTest extends ApiTestCase
 
         self::assertSame(201, $response->status, $response->body);
         self::assertSame(
-            ['id' => 1, 'name' => 'Blue', 'capacity' => 8, 'is_active' => true],
+            ['id' => 1, 'name' => 'Blue', 'capacity' => 8, 'is_active' => true, 'price_per_hour_cents' => 0],
             $response->json()['data'],
         );
         self::assertSame('/api/rooms/1', $response->header('Location'));
@@ -79,17 +79,34 @@ final class RoomApiTest extends ApiTestCase
         $enabled = $admin->request('PATCH', '/api/rooms/1', ['is_active' => true, 'name' => 'Navy']);
 
         self::assertSame(
-            ['id' => 1, 'name' => 'Blue', 'capacity' => 8, 'is_active' => false],
+            ['id' => 1, 'name' => 'Blue', 'capacity' => 8, 'is_active' => false, 'price_per_hour_cents' => 0],
             $disabled->json()['data'],
         );
         self::assertSame(
-            ['id' => 1, 'name' => 'Blue', 'capacity' => 10, 'is_active' => false],
+            ['id' => 1, 'name' => 'Blue', 'capacity' => 10, 'is_active' => false, 'price_per_hour_cents' => 0],
             $resized->json()['data'],
         );
         self::assertSame(
-            ['id' => 1, 'name' => 'Navy', 'capacity' => 10, 'is_active' => true],
+            ['id' => 1, 'name' => 'Navy', 'capacity' => 10, 'is_active' => true, 'price_per_hour_cents' => 0],
             $enabled->json()['data'],
         );
+    }
+
+    public function testAdminSetsAndRemovesThePrice(): void
+    {
+        $admin = $this->loggedInAs(Role::Admin);
+
+        $created = $admin->request(
+            'POST',
+            '/api/rooms',
+            ['name' => 'Blue', 'capacity' => 8, 'price_per_hour_cents' => 1500],
+        );
+        $renamed = $admin->request('PATCH', '/api/rooms/1', ['name' => 'Navy']);
+        $free = $admin->request('PATCH', '/api/rooms/1', ['price_per_hour_cents' => 0]);
+
+        self::assertStringContainsString('"price_per_hour_cents":1500', $created->body);
+        self::assertStringContainsString('"price_per_hour_cents":1500', $renamed->body);
+        self::assertStringContainsString('"price_per_hour_cents":0', $free->body);
     }
 
     public function testAMissingRoomIsNotFound(): void
@@ -141,6 +158,9 @@ final class RoomApiTest extends ApiTestCase
         yield 'empty change' => ['PATCH', '/api/rooms/1', '{}'];
         yield 'null value' => ['PATCH', '/api/rooms/1', '{"capacity":null}'];
         yield 'flag as a number' => ['PATCH', '/api/rooms/1', '{"is_active":0}'];
+        yield 'negative price' => ['PATCH', '/api/rooms/1', '{"price_per_hour_cents":-1}'];
+        yield 'price over the maximum' => ['PATCH', '/api/rooms/1', '{"price_per_hour_cents":10000001}'];
+        yield 'price as a fraction' => ['PATCH', '/api/rooms/1', '{"price_per_hour_cents":9.5}'];
         yield 'unknown field' => ['PATCH', '/api/rooms/1', '{"created_at":"2000-01-01"}'];
     }
 
